@@ -1,0 +1,28 @@
+{
+  "name": "world-drive-3d",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "copy-decoders": "node scripts/copy-decoders.mjs",
+    "postinstall": "node scripts/copy-decoders.mjs",
+    "dev": "vite",
+    "build": "node scripts/copy-decoders.mjs && tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@mapbox/vector-tile": "^2.0.5",
+    "3d-tiles-renderer": "latest",
+    "n8ao": "^2.1.2",
+    "pbf": "^4.0.2",
+    "postprocessing": "^6.39.6",
+    "three": "latest",
+    "three-mesh-bvh": "latest",
+    "trystero": "^0.27.0"
+  },
+  "devDependencies": {
+    "@types/three": "latest",
+    "typescript": "latest",
+    "vite": "latest"
+  }
+}
