@@ -286,12 +286,14 @@ function createCrosswalkTexture(aniso: number): THREE.CanvasTexture {
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = 'rgba(242, 245, 248, 0.88)';
+  // Matte dark asphalt backing strip cleanly masks underlying centerlines & dashed dividers
+  ctx.fillStyle = 'rgba(54, 58, 66, 0.94)';
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = 'rgba(242, 245, 248, 0.92)';
   const stripes = 8;
   const step = w / stripes;
   for (let i = 0; i < stripes; i++) {
-    ctx.fillRect(i * step + 5, 10, step - 10, h - 20);
+    ctx.fillRect(i * step + 6, 10, step - 12, h - 20);
   }
   return makeTex(c, THREE.SRGBColorSpace, aniso, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping);
 }

@@ -482,8 +482,8 @@ export function buildRoadJunctions(
 
       const outMidX = (oRight[0] + oNextLeft[0]) * 0.5;
       const outMidZ = (oRight[1] + oNextLeft[1]) * 0.5;
-      const outCtrlX = outMidX + (node.x - outMidX) * (pull * 0.8);
-      const outCtrlZ = outMidZ + (node.z - outMidZ) * (pull * 0.8);
+      const outCtrlX = outMidX + (node.x - outMidX) * (pull * 0.65);
+      const outCtrlZ = outMidZ + (node.z - outMidZ) * (pull * 0.65);
 
       for (let s = 1; s < FILLET_SUBDIVS; s++) {
         const t = s / FILLET_SUBDIVS;
@@ -523,8 +523,8 @@ export function buildRoadJunctions(
     const apronGeo = buildWorldUVShapeGeometry(apronPts, node.y + 0.19, 4.0);
     if (apronGeo) junctionApronGeoms.push(apronGeo);
 
-    // Rounded sidewalk apron underneath fillet corners (+0.085m)
-    const swApronGeo = buildWorldUVShapeGeometry(outerPts, node.y + 0.085, 3.0);
+    // Rounded sidewalk apron flush with flanking sidewalks (+0.14m — eliminates 5.5cm seam!)
+    const swApronGeo = buildWorldUVShapeGeometry(outerPts, node.y + 0.14, 3.0);
     if (swApronGeo) junctionSidewalkGeoms.push(swApronGeo);
   }
 

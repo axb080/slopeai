@@ -552,7 +552,8 @@ export class Atmosphere {
     c.exposure = lf(c.exposure, t.exposure);
     c.starIntensity = lf(c.starIntensity, t.starIntensity);
     c.wetness = lf(c.wetness, t.wetness);
-    c.rain = lf(c.rain, t.rain);
+    const rainK = t.rain < c.rain ? Math.min(1, k * 3.6) : k;
+    c.rain = c.rain + (t.rain - c.rain) * rainK;
     c.night = lf(c.night, t.night);
 
     const diff =

@@ -784,7 +784,7 @@ export class ChunkManager {
         if (!biome) continue;
 
         for (const rings of classifyRings(f.loadGeometry())) {
-          const yOff = biome === 'cobblestone' ? -0.08 : biome === 'pavedYard' ? -0.16 : -0.04;
+          const yOff = biome === 'cobblestone' ? -0.18 : biome === 'pavedYard' ? -0.24 : -0.04;
           const g = this.buildFlatPolygon(tile, rings, f.extent, yOff, undefined, biome === 'cobblestone' ? 3.5 : 10);
           if (!g) continue;
           if (biome === 'park') {

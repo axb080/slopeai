@@ -143,7 +143,7 @@ export class VehicleController {
   private lastForwardSpeed = 0;
 
   private fxPool: FXParticle[] = [];
-  private fxGeo = new THREE.SphereGeometry(0.28, 7, 6);
+  private fxGeo = new THREE.SphereGeometry(0.28, 12, 10);
   private foamRings: Array<{ mesh: THREE.Mesh; age: number }> = [];
   private foamGeo = new THREE.RingGeometry(0.8, 1.15, 24).rotateX(-Math.PI / 2);
   private skidPool: SkidMark[] = [];

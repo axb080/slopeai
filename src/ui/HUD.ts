@@ -602,8 +602,12 @@ export class HUD {
 
   public focusChat(): void {
     this.closeModals();
+    this.chatInput.value = '';
     this.chatInput.classList.remove('hidden');
-    this.chatInput.focus();
+    requestAnimationFrame(() => {
+      this.chatInput.value = '';
+      this.chatInput.focus();
+    });
   }
 
   public pushChatMessage(msg: ChatMessage): void {
@@ -636,6 +640,8 @@ export class HUD {
     this.root.querySelectorAll('.mp-swatch').forEach((s) =>
       s.classList.toggle('active', Number((s as HTMLElement).dataset.mpcolor) === profile.carColor),
     );
+
+    if (this.mpModal.classList.contains('hidden')) return;
 
     if (peers.length === 0) {
       this.mpPeersList.innerHTML = `<div class="mp-peer-row"><small>${connected ? 'Waiting for friends... Copy Invite Link above!' : 'Join a room to see online drivers.'}</small></div>`;
@@ -741,8 +747,8 @@ export class HUD {
     remoteBlips?: RemoteBlip[];
   }): void {
     this.speedValue.textContent = String(Math.round(params.speedKmh));
-    this.gearBadge.textContent = params.gear;
-    this.rpmArcFill.style.strokeDashoffset = String(Math.round(RPM_ARC_LEN * (1 - Math.max(0, Math.min(1, params.rpm)))));
+    this.gearBadge.textContent = params.inVehicle ? params.gear : 'F';
+    this.rpmArcFill.style.strokeDashoffset = String(Math.round(RPM_ARC_LEN * (1 - (params.inVehicle ? Math.max(0, Math.min(1, params.rpm)) : 0))));
     this.nitroFill.style.width = `${Math.round(params.nitro * 100)}%`;
     this.modeLabel.textContent = params.modeLabel;
     this.camLabel.textContent = params.camLabel;
@@ -791,7 +797,7 @@ export class HUD {
         <div class="telemetry-row"><span>GPU Geo / Tex</span><span>${params.gpuGeoms} / ${params.gpuTextures}</span></div>
         <div class="telemetry-row"><span>AO / Weather</span><span>${params.aoActive ? 'N8AO' : 'OFF'} / ${params.weatherLabel}</span></div>
         <div class="telemetry-row"><span>RPM / Slope</span><span>${Math.round(params.engineRpm)} / ${params.slopePitchDeg.toFixed(1)}°</span></div>
-        <div class="telemetry-row"><span>Wheels / Surface</span><span>${params.wheelContacts}/4 / ${params.surfaceKind}</span></div>
+        <div class="telemetry-row"><span>${params.inVehicle ? 'Wheels / Surface' : 'Mode / Surface'}</span><span>${params.inVehicle ? `${params.wheelContacts}/4` : 'On Foot'} / ${params.surfaceKind}</span></div>
         <div class="telemetry-row"><span>Traffic / Peds</span><span>${params.trafficCount} / ${params.pedCount}</span></div>
         <div class="telemetry-row"><span>Chunks / BVH</span><span>${t.activeTiles}/${t.visibleTiles} / ${params.bubbleMeshes}</span></div>
         <div class="telemetry-row"><span>State / Alt</span><span>${params.surfaceState} / ${params.alt.toFixed(1)}m</span></div>

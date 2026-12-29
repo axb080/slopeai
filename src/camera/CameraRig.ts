@@ -186,6 +186,9 @@ export class CameraRig {
       this.photoPos.addScaledVector(forward, photoInput.forward * speed * dt);
       this.photoPos.addScaledVector(right, photoInput.right * speed * dt);
       this.photoPos.y += photoInput.up * speed * dt;
+      const gHit = collision.raycastGround(this.photoPos.x, this.photoPos.y + 40, this.photoPos.z, 90, false);
+      const minY = (gHit ? gHit.point.y : 0) + 0.8;
+      if (this.photoPos.y < minY) this.photoPos.y = minY;
       this.camera.position.copy(this.photoPos);
       this.camera.rotation.set(this.photoPitch, this.photoYaw, 0, 'YXZ');
       this.updateAngularSpeed(dt);

@@ -146,8 +146,8 @@ export class BuildingFactory {
       normalScale: new THREE.Vector2(0.45, 0.45),
       roughness: 0.92,
       polygonOffset: true,
-      polygonOffsetFactor: 4,
-      polygonOffsetUnits: 4,
+      polygonOffsetFactor: 5,
+      polygonOffsetUnits: 5,
     });
 
     this.gravelRoadMaterial = new THREE.MeshStandardMaterial({

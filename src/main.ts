@@ -75,6 +75,7 @@ class WorldDriveGame {
   private currentLocation: GeoLocation = DEFAULT_LOCATION;
   private inVehicle = true;
   private spawnTimer = 0;
+  private manualLightsOverride: boolean | null = null;
 
   // Adaptive DPR governor (WorldHood-inspired smoothness in dense Bucharest!)
   private dprScale = 1.0;
@@ -350,7 +351,7 @@ class WorldDriveGame {
 
   private cycleWeather(): void {
     this.atmosphere.cycleWeather();
-    this.vehicle.setLightsOn(this.atmosphere.isDark);
+    this.vehicle.setLightsOn(this.manualLightsOverride ?? this.atmosphere.isDark);
     this.osmWorld.setNightMode(this.atmosphere.isDark);
     this.traffic.setNightMode(this.atmosphere.isDark);
     this.hud.showToast(`Weather: ${this.atmosphere.currentWeatherLabel}`);
@@ -426,6 +427,7 @@ class WorldDriveGame {
     if (e.code === 'F3') { e.preventDefault(); this.hud.toggleTelemetry(); return; }
     if (e.code === 'Escape') {
       if (this.cameraRig.mode === 'photo') this.togglePhotoMode(false);
+      else if (this.hud.hasOpenModal) this.hud.closeModals();
       else this.hud.openSettings();
       return;
     }
@@ -441,7 +443,12 @@ class WorldDriveGame {
       case 'KeyF': this.toggleEnterExitVehicle(); break;
       case 'KeyC': { const s = this.vehicle.cycleStyle(); this.hud.showToast(`Vehicle: ${s.name}`); break; }
       case 'KeyV': this.cycleCamera(); break;
-      case 'KeyL': { const on = this.vehicle.toggleLights(); this.hud.showToast(`Headlights: ${on ? 'ON' : 'OFF'}`); break; }
+      case 'KeyL': {
+        const on = this.vehicle.toggleLights();
+        this.manualLightsOverride = on;
+        this.hud.showToast(`Headlights: ${on ? 'ON (Manual)' : 'OFF (Manual)'}`);
+        break;
+      }
       case 'KeyR': this.recoverVehicle(); break;
       case 'KeyH': {
         this.audio.playHorn();
@@ -676,7 +683,7 @@ class WorldDriveGame {
 
           // Smooth Q/E side-glance when Automatic transmission!
           const lookTarget = this.inVehicle && !this.vehicle.manualShifting && !this.hud.hasOpenModal
-            ? ((this.keys.has('KeyQ') ? 1 : 0) - (this.keys.has('KeyE') ? 1 : 0)) * 0.92
+            ? ((this.keys.has('KeyQ') ? 1 : 0) - (this.keys.has('KeyE') ? 1 : 0)) * 0.58
             : 0;
 
           this.cameraRig.update(
@@ -730,7 +737,17 @@ class WorldDriveGame {
         const camWater = this.water.getWaterInfoAt(this.camera.position.x, this.camera.position.y, this.camera.position.z);
         const isCamUnder = camWater.inWater && this.camera.position.y < camWater.waterY;
         const camLabel = this.cameraRig.mode === 'chase' ? 'Chase' : this.cameraRig.mode === 'hood' ? 'Hood' : this.cameraRig.mode === 'orbit' ? 'Orbit' : 'Photo';
-        const surfaceState = this.vehicle.isSubmerged ? 'SUBMERGED' : this.vehicle.inWater ? 'WATER' : this.vehicle.onBridge ? 'BRIDGE' : 'DRY';
+        const surfaceState = this.vehicle.isSubmerged
+          ? 'SUBMERGED'
+          : this.vehicle.inWater
+            ? 'WATER'
+            : this.vehicle.onBridge
+              ? 'BRIDGE'
+              : this.atmosphere.rain > 0.35
+                ? 'RAIN'
+                : this.atmosphere.wetness > 0.35
+                  ? 'WET'
+                  : 'DRY';
         const policeSnap = this.police.getSnapshot();
         if (policeSnap.message && policeSnap.message !== this.lastPoliceMsg) {
           this.lastPoliceMsg = policeSnap.message;
