@@ -6,6 +6,7 @@ import {
 } from '../config';
 import { searchPlaces } from '../services/Geocoder';
 import type { ChunkTelemetry, MinimapGeometry } from '../world/ChunkManager';
+import type { DrivetrainMode } from '../entities/CarPhysicsEngine';
 import { formatLatLon } from '../world/GeoMath';
 import type { PoliceSnapshot } from '../world/PoliceSystem';
 import {
@@ -21,6 +22,7 @@ export interface HUDCallbacks {
   onGraphicsPreset: (id: GraphicsPresetId) => void;
   onAOToggle: (enabled: boolean) => void;
   onManualShiftToggle: (enabled: boolean) => void;
+  onDrivetrainChange: (mode: DrivetrainMode) => void;
   onArcadeBoostToggle: (enabled: boolean) => void;
   onPoliceToggle: (enabled: boolean) => void;
   onMpConnect: (roomId: string, profile: PlayerProfile) => void;
@@ -56,6 +58,7 @@ export class HUD {
   private nitroFill!: HTMLElement;
   private modeLabel!: HTMLElement;
   private camLabel!: HTMLElement;
+  private driftBadge!: HTMLElement;
   private coordsEl!: HTMLElement;
   private streetPill!: HTMLElement;
   private streetText!: HTMLElement;
@@ -166,6 +169,7 @@ export class HUD {
       </div>
 
       <div class="speed-panel">
+        <div class="drift-badge hidden" id="drift-badge">DRIFT 0°</div>
         <div class="speed-card" style="align-items:center;">
           <div style="display:flex;align-items:center;gap:8px;width:100%;justify-content:space-between;">
             <div class="rpm-arc-wrap">
@@ -305,7 +309,16 @@ export class HUD {
             </div>
           </div>
           <div class="field">
-            <label>Transmission (FWD Fiat Punto 5-Speed)</label>
+            <label>Drivetrain &amp; Drift Physics</label>
+            <div class="seg-group" style="grid-template-columns: repeat(2, 1fr);" id="drivetrain-buttons">
+              <button class="seg-btn active" data-drive="drift">Sport Drift</button>
+              <button class="seg-btn" data-drive="rwd">RWD Drift</button>
+              <button class="seg-btn" data-drive="fwd">Stock FWD</button>
+              <button class="seg-btn" data-drive="awd">Rally AWD</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Transmission (5-Speed + Rev)</label>
             <div class="seg-group" style="grid-template-columns: repeat(2, 1fr);" id="tx-buttons">
               <button class="seg-btn active" data-tx="auto">Automatic</button>
               <button class="seg-btn" data-tx="manual">Manual (Q / E)</button>
@@ -394,6 +407,7 @@ export class HUD {
     this.nitroFill = this.root.querySelector('#nitro-fill')!;
     this.modeLabel = this.root.querySelector('#mode-label')!;
     this.camLabel = this.root.querySelector('#cam-label')!;
+    this.driftBadge = this.root.querySelector('#drift-badge')!;
     this.coordsEl = this.root.querySelector('#coords-readout')!;
     this.streetPill = this.root.querySelector('#street-pill')!;
     this.streetText = this.root.querySelector('#street-text')!;
@@ -513,6 +527,13 @@ export class HUD {
         const enabled = (btn as HTMLElement).dataset.ao === 'on';
         this.root.querySelectorAll('#ao-buttons .seg-btn').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.ao === (enabled ? 'on' : 'off')));
         this.callbacks.onAOToggle(enabled);
+      });
+    });
+    this.root.querySelectorAll('#drivetrain-buttons .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn as HTMLElement).dataset.drive as DrivetrainMode;
+        this.root.querySelectorAll('#drivetrain-buttons .seg-btn').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.drive === mode));
+        this.callbacks.onDrivetrainChange(mode);
       });
     });
     this.root.querySelectorAll('#tx-buttons .seg-btn').forEach((btn) => {
@@ -744,6 +765,8 @@ export class HUD {
     damagePct: number;
     police: PoliceSnapshot;
     surfaceKind: string;
+    driftAngleDeg?: number;
+    tireSlipIntensity?: number;
     remoteBlips?: RemoteBlip[];
   }): void {
     this.speedValue.textContent = String(Math.round(params.speedKmh));
@@ -753,6 +776,10 @@ export class HUD {
     this.modeLabel.textContent = params.modeLabel;
     this.camLabel.textContent = params.camLabel;
     this.actionPromptText.textContent = params.inVehicle ? 'GET OUT' : 'DRIVE';
+    const absDrift = Math.abs(params.driftAngleDeg ?? 0);
+    const showDrift = params.inVehicle && absDrift >= 10 && params.speedKmh >= 18;
+    this.driftBadge.classList.toggle('hidden', !showDrift);
+    if (showDrift) this.driftBadge.textContent = `DRIFT ${Math.round(absDrift)}°`;
     this.waterBanner.classList.toggle('hidden', !params.submerged);
     this.underwaterVignette.classList.toggle('hidden', !params.underwater);
 
@@ -798,6 +825,7 @@ export class HUD {
         <div class="telemetry-row"><span>AO / Weather</span><span>${params.aoActive ? 'N8AO' : 'OFF'} / ${params.weatherLabel}</span></div>
         <div class="telemetry-row"><span>RPM / Slope</span><span>${Math.round(params.engineRpm)} / ${params.slopePitchDeg.toFixed(1)}°</span></div>
         <div class="telemetry-row"><span>${params.inVehicle ? 'Wheels / Surface' : 'Mode / Surface'}</span><span>${params.inVehicle ? `${params.wheelContacts}/4` : 'On Foot'} / ${params.surfaceKind}</span></div>
+        ${params.inVehicle ? `<div class="telemetry-row"><span>Drift / Slip</span><span>${Math.round(absDrift)}° / ${Math.round((params.tireSlipIntensity ?? 0) * 100)}%</span></div>` : ''}
         <div class="telemetry-row"><span>Traffic / Peds</span><span>${params.trafficCount} / ${params.pedCount}</span></div>
         <div class="telemetry-row"><span>Chunks / BVH</span><span>${t.activeTiles}/${t.visibleTiles} / ${params.bubbleMeshes}</span></div>
         <div class="telemetry-row"><span>State / Alt</span><span>${params.surfaceState} / ${params.alt.toFixed(1)}m</span></div>

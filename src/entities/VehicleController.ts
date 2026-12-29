@@ -4,11 +4,18 @@ import { CollisionSystem } from '../world/CollisionSystem';
 import type { DynamicColliderSystem } from '../world/DynamicColliderSystem';
 import type { WaterSystem } from '../world/WaterSystem';
 import {
+  CarPhysicsEngine,
+  DRIVETRAIN_CONFIGS,
+  type DrivetrainMode,
+} from './CarPhysicsEngine';
+import {
   buildFiatPuntoModel,
   createRomanianPlateTexture,
 } from './FiatPuntoModel';
 import { RoadRumble, type DriveSurfaceKind } from './RoadRumble';
 import { VehicleDamage } from './VehicleDamage';
+
+export type { DrivetrainMode };
 
 export interface VehicleCollisionEvent {
   kind: 'traffic' | 'police' | 'pedestrian' | 'wall' | 'prop' | 'parkedCar';
@@ -26,13 +33,34 @@ export interface VehicleInput {
 }
 
 interface FXParticle {
-  mesh: THREE.Mesh;
+  obj: THREE.Object3D;
+  mat: THREE.MeshBasicMaterial | THREE.SpriteMaterial;
   vel: THREE.Vector3;
   age: number;
   life: number;
+  startScale: number;
   expand: number;
   startOpacity: number;
   isSpark?: boolean;
+}
+
+function createSoftSmokeTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(size * 0.5, size * 0.5, 2, size * 0.5, size * 0.5, size * 0.5);
+  grad.addColorStop(0.0, 'rgba(236, 240, 246, 0.72)');
+  grad.addColorStop(0.38, 'rgba(222, 228, 236, 0.36)');
+  grad.addColorStop(0.72, 'rgba(205, 214, 226, 0.10)');
+  grad.addColorStop(1.0, 'rgba(200, 210, 222, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 interface SkidMark {
@@ -40,38 +68,19 @@ interface SkidMark {
   age: number;
 }
 
-// Authentic Fiat Punto FWD Powertrain Constants
 const GRAVITY = 9.81;
-const AIR_RHO = 1.225;
-const CD_AREA = 0.31 * 2.15; // Cd = 0.31, A = 2.15 m²
-const ROLL_RESIST_COEFF = 0.014;
-const IDLE_RPM = 850;
-const REDLINE_RPM = 6300;
-const FINAL_DRIVE = 3.86;
-const GEAR_RATIOS = [-3.55, 0, 3.91, 2.16, 1.48, 1.12, 0.9]; // index 0=R, 1=N, 2..6 = 1st..5th
-const WHEEL_MU = 1.04;
-const REST_LENGTH = 0.42;
-const SUSP_FREQ = 1.6;
-const SUSP_DAMP_RATIO = 0.62;
+const IDLE_RPM = 900;
+const REDLINE_RPM = 6800;
 const GROUND_GRACE_SEC = 0.35;
-const MAX_FX = 75;
-const MAX_SKIDS = 100;
-
-function puntoEngineTorqueNm(rpm: number): number {
-  const r = Math.max(IDLE_RPM, Math.min(REDLINE_RPM, rpm));
-  // Realistic 1.4/1.3MJT-inspired hatchback curve peaking ~158 Nm around 3400-4200 RPM
-  const t = (r - 3800) / 2800;
-  const base = 158 - t * t * 52;
-  const lowBoost = r < 2200 ? 0.85 + ((r - IDLE_RPM) / (2200 - IDLE_RPM)) * 0.15 : 1.0;
-  const highDrop = r > 5700 ? Math.max(0.42, 1 - ((r - 5700) / 800) * 0.55) : 1.0;
-  return Math.max(70, base * lowBoost * highDrop);
-}
+const MAX_FX = 90;
+const MAX_SKIDS = 140;
 
 export class VehicleController {
   public readonly group = new THREE.Group();
   public readonly effectsGroup = new THREE.Group();
   public readonly position = new THREE.Vector3();
   public readonly velocity = new THREE.Vector3();
+  public readonly physics = new CarPhysicsEngine();
 
   public yaw = 0;
   public pitch = 0;
@@ -88,13 +97,19 @@ export class VehicleController {
   public manualShifting = false;
   public arcadeBoost = false;
 
-  // Realistic Powertrain & Physics Telemetry
+  // Powertrain & Drift Telemetry
   public engineRpm = IDLE_RPM;
-  public gearIndex = 3; // 0=R, 1=N, 2=1st, 3=2nd, ...
+  public gearIndex = 2; // 0=R, 1=N, 2..6 = 1st..5th
   public slopePitchDeg = 0;
   public wheelContacts = 4;
   public lastImpactSpeed = 0;
   public onBridge = false;
+  public driftAngleDeg = 0;
+  public driftAngleRad = 0;
+  public velocityYaw = 0;
+  public tireSlipIntensity = 0;
+  public throttleLoad = 0;
+  public onExhaustPop?: () => void;
 
   // WorldHood+ Real-time Damage & Dual-Filtered Cobblestone/Gravel Rumble
   public readonly damage = new VehicleDamage();
@@ -104,6 +119,7 @@ export class VehicleController {
   public pendingCameraShake = 0;
   public onCollisionEvent?: (ev: VehicleCollisionEvent) => void;
   private steamTimer = 0;
+  private popFlashTimer = 0;
 
   // Water-sinking state
   public inWater = false;
@@ -115,6 +131,7 @@ export class VehicleController {
   private chassisGroup = new THREE.Group();
   private wheelMeshes: THREE.Group[] = [];
   private wheelPivots: THREE.Group[] = [];
+  private baseWheelY = 0.32;
   private headlightSpots: THREE.SpotLight[] = [];
   private headlightBulbs: THREE.MeshStandardMaterial[] = [];
   private tailLightMats: THREE.MeshStandardMaterial[] = [];
@@ -123,14 +140,7 @@ export class VehicleController {
   private activeRigDispose: (() => void) | null = null;
   private plateTexture: THREE.CanvasTexture;
 
-  private yawRate = 0;
-  private wheelSpin = 0;
-  private steerAngle = 0;
-  private steerInputSmoothed = 0;
-  private shiftTimer = 0;
   private wheelHeights = [0, 0, 0, 0];
-  private wheelCompression = [0.1, 0.1, 0.1, 0.1];
-  private prevCompression = [0.1, 0.1, 0.1, 0.1];
   private smoothedChassisY = 0;
   private verticalVel = 0;
   private groundMissTimer = 0;
@@ -138,20 +148,18 @@ export class VehicleController {
   private hasDriver = false;
   private wasInWater = false;
   private splashTimer = 0;
-  private longAccelSmoothed = 0;
-  private latAccelSmoothed = 0;
-  private lastForwardSpeed = 0;
 
   private fxPool: FXParticle[] = [];
-  private fxGeo = new THREE.SphereGeometry(0.28, 12, 10);
+  private fxGeo = new THREE.SphereGeometry(0.24, 10, 8);
+  private smokeTex = createSoftSmokeTexture();
   private foamRings: Array<{ mesh: THREE.Mesh; age: number }> = [];
   private foamGeo = new THREE.RingGeometry(0.8, 1.15, 24).rotateX(-Math.PI / 2);
   private skidPool: SkidMark[] = [];
-  private skidGeo = new THREE.PlaneGeometry(0.26, 0.72);
+  private skidGeo = new THREE.PlaneGeometry(0.26, 0.78);
   private skidMat = new THREE.MeshBasicMaterial({
     color: 0x111216,
     transparent: true,
-    opacity: 0.48,
+    opacity: 0.5,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -6,
@@ -174,6 +182,18 @@ export class VehicleController {
     this.plateTexture = createRomanianPlateTexture(LICENSE_PLATE_TEXT);
     this.group.add(this.chassisGroup);
     this.rebuildModel(this.style);
+  }
+
+  public get drivetrainMode(): DrivetrainMode {
+    return this.physics.drivetrainMode;
+  }
+
+  public set drivetrainMode(mode: DrivetrainMode) {
+    this.physics.drivetrainMode = mode;
+  }
+
+  public get drivetrainLabel(): string {
+    return DRIVETRAIN_CONFIGS[this.physics.drivetrainMode].label;
   }
 
   public get style(): VehicleStyle {
@@ -202,7 +222,7 @@ export class VehicleController {
   }
 
   public get steerAngleRad(): number {
-    return this.steerAngle;
+    return this.physics.centerSteerAngle;
   }
 
   public get isBrakingNow(): boolean {
@@ -211,18 +231,14 @@ export class VehicleController {
 
   public shiftUp(): void {
     if (!this.manualShifting) return;
-    if (this.gearIndex < GEAR_RATIOS.length - 1) {
-      this.gearIndex++;
-      this.shiftTimer = 0.16;
-    }
+    this.physics.shiftUp();
+    this.gearIndex = this.physics.gearIndex;
   }
 
   public shiftDown(): void {
     if (!this.manualShifting) return;
-    if (this.gearIndex > 0) {
-      this.gearIndex--;
-      this.shiftTimer = 0.16;
-    }
+    this.physics.shiftDown();
+    this.gearIndex = this.physics.gearIndex;
   }
 
   public setDriverPresent(present: boolean): void {
@@ -255,25 +271,22 @@ export class VehicleController {
     this.position.set(x, y, z);
     this.velocity.set(0, 0, 0);
     this.yaw = yaw;
-    this.yawRate = 0;
     this.pitch = 0;
     this.roll = 0;
     this.verticalVel = 0;
     this.smoothedChassisY = y;
     this.lastValidY = y;
     this.wheelHeights = [y, y, y, y];
-    this.wheelCompression = [0.08, 0.08, 0.08, 0.08];
-    this.prevCompression = [0.08, 0.08, 0.08, 0.08];
     this.groundNormal.set(0, 1, 0);
     this.groundMissTimer = 0;
+    this.physics.reset(yaw, y);
     this.gearIndex = 2;
     this.engineRpm = IDLE_RPM;
-    this.shiftTimer = 0;
-    this.steerInputSmoothed = 0;
-    this.steerAngle = 0;
-    this.longAccelSmoothed = 0;
-    this.latAccelSmoothed = 0;
-    this.lastForwardSpeed = 0;
+    this.driftAngleDeg = 0;
+    this.driftAngleRad = 0;
+    this.velocityYaw = yaw;
+    this.tireSlipIntensity = 0;
+    this.throttleLoad = 0;
     this.isDrifting = false;
     this.isUsingNitro = false;
     this.inWater = false;
@@ -282,10 +295,15 @@ export class VehicleController {
     this.isSubmerged = false;
     this.floodLevel = 0;
     this.autoRecoverTimer = 0;
+    this.popFlashTimer = 0;
     this.damage.reset();
     this.lastCameraRumble = { bob: 0, roll: 0 };
     this.lastRumbleIntensity = 0;
     this.pendingCameraShake = 0;
+    for (let i = 0; i < this.wheelPivots.length; i++) {
+      this.wheelPivots[i].position.y = this.baseWheelY;
+      this.wheelPivots[i].rotation.y = 0;
+    }
     this.setLightsOn(this.lightsOn);
     this.syncTransform();
   }
@@ -301,7 +319,8 @@ export class VehicleController {
 
   public shiftOrigin(delta: THREE.Vector3): void {
     this.position.sub(delta);
-    for (const p of this.fxPool) p.mesh.position.sub(delta);
+    for (const w of this.physics.wheels) w.groundY -= delta.y;
+    for (const p of this.fxPool) p.obj.position.sub(delta);
     for (const r of this.foamRings) r.mesh.position.sub(delta);
     for (const s of this.skidPool) s.mesh.position.sub(delta);
     this.syncTransform();
@@ -316,9 +335,15 @@ export class VehicleController {
     onWaterSplash?: (intensity: number) => void,
     onImpact?: (intensity: number) => void,
     surfaceKind: DriveSurfaceKind = 'asphalt',
+    wetness = 0,
   ): void {
     const cfg = this.style;
     const mass = cfg.massKg || 1130;
+    const hw = cfg.trackWidth * 0.5;
+    const hl = cfg.wheelBase * 0.5;
+    const wheelOffsets: Array<[number, number]> = [
+      [-hw, -hl], [hw, -hl], [-hw, hl], [hw, hl],
+    ];
 
     // 1. Water volume check (with elevated bridge dry-deck exemption!)
     const wInfo = water
@@ -336,238 +361,138 @@ export class VehicleController {
     }
     this.wasInWater = this.inWater;
 
-    // Local forward & right vectors in horizontal frame
+    // 2. Cast 4-Corner 3-Ray Wheel Contact Fan probes BEFORE stepping CarPhysicsEngine!
     this.tempForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     this.tempRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    this.tempLocalUp.set(0, 1, 0);
 
-    // Slope-projected tangent forward vector so gravity pulls genuinely uphill/downhill!
+    let hitCount = 0;
+    let avgHitY = 0;
+    const avgNormal = new THREE.Vector3();
+    const rawHits: Array<number | null> = [null, null, null, null];
+    const wheelProbes: Array<{ grounded: boolean; groundY: number; mountWorldY: number }> = [];
+
+    for (let i = 0; i < 4; i++) {
+      const [lx, lz] = wheelOffsets[i];
+      const mountY = this.position.y + cfg.wheelRadius + 0.34;
+      this.tempWheelMount.set(
+        this.position.x + this.tempRight.x * lx + this.tempForward.x * -lz,
+        mountY,
+        this.position.z + this.tempRight.z * lx + this.tempForward.z * -lz,
+      );
+      const hit = this.inWater ? null : collision.raycastWheelFan(this.tempWheelMount, this.tempLocalUp, this.tempForward, 2.2);
+      if (hit) {
+        rawHits[i] = hit.point.y;
+        avgHitY += hit.point.y;
+        avgNormal.add(hit.normal);
+        hitCount++;
+        wheelProbes.push({ grounded: true, groundY: hit.point.y, mountWorldY: mountY });
+      } else {
+        wheelProbes.push({ grounded: false, groundY: this.position.y, mountWorldY: mountY });
+      }
+    }
+
+    if (hitCount > 0) {
+      avgHitY /= hitCount;
+      avgNormal.normalize();
+      this.groundNormal.lerp(avgNormal, Math.min(1, dt * 10)).normalize();
+    }
+
     const slopeFwd = this.tempForward
       .clone()
       .addScaledVector(this.groundNormal, -this.tempForward.dot(this.groundNormal))
       .normalize();
-    const slopeSin = THREE.MathUtils.clamp(slopeFwd.y, -0.55, 0.55); // + = uphill, - = downhill
+    const slopeSin = THREE.MathUtils.clamp(slopeFwd.y, -0.55, 0.55);
     this.slopePitchDeg = THREE.MathUtils.radToDeg(Math.asin(slopeSin));
 
-    let vLong = this.velocity.dot(this.tempForward);
-    let vLat = this.velocity.dot(this.tempRight);
-    const absSpeed = Math.abs(vLong);
-
-    // 2. Realistic Speed-Sensitive Ackermann Steering + Caster Self-Centering
-    const targetSteerIn = this.hasDriver && !this.engineStalled ? input.steer : 0;
-    const steerRate = Math.abs(targetSteerIn) > Math.abs(this.steerInputSmoothed) ? 5.2 : 7.8;
-    this.steerInputSmoothed += (targetSteerIn - this.steerInputSmoothed) * Math.min(1, dt * steerRate);
-    // 34 deg max lock (<20 km/h) -> ~8.5 deg at 100+ km/h
-    const speedKmhNow = this.speedKmh;
-    const maxLockDeg = THREE.MathUtils.lerp(34, 8.5, Math.min(1, Math.max(0, (speedKmhNow - 15) / 105)));
-    this.steerAngle = -this.steerInputSmoothed * THREE.MathUtils.degToRad(maxLockDeg);
-
-    // 3. Shift Timer & Gearbox (5-Speed + Reverse)
-    if (this.shiftTimer > 0) this.shiftTimer = Math.max(0, this.shiftTimer - dt);
-
-    const wheelOmega = absSpeed / cfg.wheelRadius;
-    let activeRatio = GEAR_RATIOS[this.gearIndex] ?? 3.91;
-
-    if (!this.manualShifting && this.hasDriver && !this.engineStalled) {
-      if (input.throttle < -0.1 && vLong < 0.8) {
-        this.gearIndex = 0; // Reverse
-      } else if (input.throttle > 0.1 && vLong < -0.8) {
-        this.gearIndex = 2; // 1st forward
-      } else if (this.gearIndex < 2 && input.throttle >= 0 && vLong >= -0.3) {
-        this.gearIndex = 2;
-      }
-
-      if (this.gearIndex >= 2 && this.shiftTimer <= 0) {
-        const estRpm = (wheelOmega * Math.abs(GEAR_RATIOS[this.gearIndex]) * FINAL_DRIVE * 60) / (Math.PI * 2);
-        if (estRpm > 5450 && this.gearIndex < 6) {
-          this.gearIndex++;
-          this.shiftTimer = 0.18;
-        } else if (estRpm < 2150 && this.gearIndex > 2 && slopeSin > -0.04) {
-          this.gearIndex--;
-          this.shiftTimer = 0.15;
-        } else if (slopeSin > 0.06 && estRpm < 2900 && this.gearIndex > 2 && input.throttle > 0.3) {
-          // Automatic downshift climbing steep bridge ramps!
-          this.gearIndex--;
-          this.shiftTimer = 0.16;
-        }
-      }
-      activeRatio = GEAR_RATIOS[this.gearIndex] ?? 3.91;
-    }
-
-    const wheelDrivenRpm = (wheelOmega * Math.abs(activeRatio) * FINAL_DRIVE * 60) / (Math.PI * 2);
-    const targetRpm = this.engineStalled
-      ? 0
-      : Math.max(
-          IDLE_RPM + (this.hasDriver ? Math.max(0, Math.abs(input.throttle)) * 1800 : 0),
-          Math.min(REDLINE_RPM, wheelDrivenRpm),
-        );
-    this.engineRpm += (targetRpm - this.engineRpm) * Math.min(1, dt * (this.shiftTimer > 0 ? 4.5 : 10));
-
-    // 4. Longitudinal Forces (Engine Drive, Engine Brake, ABS Foot Brake, Aero Drag, Rolling, Slope Gravity!)
+    // Optional Arcade Boost (off by default)
     const throttleCmd = this.hasDriver && !this.engineStalled ? Math.max(0, input.throttle) : 0;
-    const reverseCmd = this.hasDriver && !this.engineStalled ? Math.max(0, -input.throttle) : 0;
-
-    let fLong = 0;
-    let brakingActive = false;
-    let reversingActive = false;
-
-    // Optional Arcade Boost (disabled by default in realistic sim-cade mode!)
     this.isUsingNitro =
       this.arcadeBoost && this.hasDriver && !this.engineStalled && input.nitro && throttleCmd > 0.1 && this.nitro > 0.02 && !this.inWater;
     if (this.isUsingNitro) this.nitro = Math.max(0, this.nitro - dt * 0.25);
     else this.nitro = Math.min(1, this.nitro + dt * 0.09);
+
+    // 3. Step 120 Hz 4-Wheel Pacejka & Drift Physics Solver (skip drive when deeply submerged)
+    const isDeepSubmerged = this.inWater && wInfo.waterY - wInfo.seabedY >= 0.55;
+    if (!isDeepSubmerged) {
+      const outVel = this.physics.step({
+        dt,
+        throttle: input.throttle,
+        steer: input.steer,
+        handbrake: input.handbrake,
+        nitro: this.isUsingNitro,
+        hasDriver: this.hasDriver,
+        engineStalled: this.engineStalled,
+        inWater: this.inWater,
+        manualShifting: this.manualShifting,
+        surfaceKind,
+        wetness,
+        massKg: mass,
+        wheelRadius: cfg.wheelRadius,
+        wheelBase: cfg.wheelBase,
+        trackWidth: cfg.trackWidth,
+        topSpeedKmh: cfg.topSpeedKmh,
+        groundNormalY: this.groundNormal.y,
+        slopeSin,
+        wheelProbes,
+        chassisY: this.position.y,
+      });
+
+      this.velocity.x = outVel.vx;
+      this.velocity.z = outVel.vz;
+      this.yaw = this.physics.yaw;
+      this.engineRpm = this.physics.engineRpm;
+      this.gearIndex = this.physics.gearIndex;
+      this.isDrifting = this.physics.isDrifting;
+      this.driftAngleDeg = this.physics.driftAngleDeg;
+      this.driftAngleRad = this.physics.driftAngleRad;
+      this.velocityYaw = this.physics.velocityYaw;
+      this.tireSlipIntensity = this.physics.tireSlipIntensity;
+      this.throttleLoad = this.physics.throttleLoad;
+
+      if (this.physics.exhaustPopTriggered) {
+        this.popFlashTimer = 0.09;
+        this.onExhaustPop?.();
+      }
+    } else {
+      this.velocity.multiplyScalar(Math.max(0, 1 - dt * 2.6));
+      this.engineRpm = 0;
+      this.isDrifting = false;
+      this.tireSlipIntensity = 0;
+      this.driftAngleDeg = 0;
+      this.driftAngleRad = 0;
+      this.throttleLoad = 0;
+    }
+
+    // Exhaust flame (nitro or brief exhaust pop flash!)
+    if (this.popFlashTimer > 0) this.popFlashTimer = Math.max(0, this.popFlashTimer - dt);
     if (this.exhaustFlame) {
-      this.exhaustFlame.visible = this.isUsingNitro;
-      if (this.isUsingNitro) this.exhaustFlame.scale.set(1, 1, 0.8 + Math.random() * 0.6);
-    }
-
-    const driveMult = this.isUsingNitro ? 1.55 : 1.0;
-
-    // True slope gravity component along forward direction: -m * g * sin(slope)
-    const fSlopeGravity = -mass * GRAVITY * slopeSin;
-    // Aerodynamic drag + rolling resistance
-    const fAero = -0.5 * AIR_RHO * CD_AREA * vLong * Math.abs(vLong);
-    const fRoll = -Math.sign(vLong) * ROLL_RESIST_COEFF * mass * GRAVITY * (Math.abs(vLong) > 0.05 ? 1 : 0);
-
-    if (this.hasDriver && !this.engineStalled) {
-      if (this.gearIndex === 0) {
-        // Reverse gear
-        if (vLong > 0.5 && reverseCmd > 0.1) {
-          fLong -= mass * 9.8 * reverseCmd; // ABS braking 70F/30R
-          brakingActive = true;
-        } else if (reverseCmd > 0.05) {
-          const tq = puntoEngineTorqueNm(this.engineRpm) * 0.62;
-          const driveF = ((tq * Math.abs(GEAR_RATIOS[0]) * FINAL_DRIVE * 0.88) / cfg.wheelRadius) * reverseCmd;
-          fLong -= Math.min(driveF, mass * 4.5);
-          reversingActive = true;
-        } else if (throttleCmd > 0.05) {
-          fLong += mass * 9.8 * throttleCmd;
-          brakingActive = true;
-        }
-      } else if (this.gearIndex >= 2) {
-        // Forward gears 1..5
-        if (reverseCmd > 0.05 && vLong > 0.3) {
-          // Foot brake with smooth ABS modulation (100 -> 0 km/h in ~39m -> ~9.8 m/s²)
-          const absPulse = speedKmhNow > 18 ? 0.94 + Math.sin(performance.now() * 0.04) * 0.06 : 1.0;
-          fLong -= mass * 9.85 * reverseCmd * absPulse;
-          brakingActive = true;
-        } else if (reverseCmd > 0.05 && vLong <= 0.3) {
-          // Switch smoothly into reverse or hold gently
-          if (reverseCmd > 0.25 && !this.manualShifting) this.gearIndex = 0;
-          fLong -= mass * 3.8 * reverseCmd;
-          reversingActive = true;
-        } else if (throttleCmd > 0.05 && this.shiftTimer <= 0) {
-          const tq = puntoEngineTorqueNm(this.engineRpm) * throttleCmd * driveMult;
-          const rawDrive = (tq * activeRatio * FINAL_DRIVE * 0.86) / cfg.wheelRadius;
-          // Front-axle traction limit (61% static weight + slight squat transfer)
-          const fFrontMax = mass * GRAVITY * 0.58 * WHEEL_MU;
-          fLong += Math.min(rawDrive, fFrontMax);
-        } else if (Math.abs(vLong) > 0.4) {
-          // Realistic gear-proportional engine braking
-          fLong -= Math.sign(vLong) * (160 + this.engineRpm * 0.095 * (activeRatio / 1.5));
-        }
+      const showFlame = this.isUsingNitro || this.popFlashTimer > 0;
+      this.exhaustFlame.visible = showFlame;
+      if (showFlame) {
+        this.exhaustFlame.scale.set(
+          this.isUsingNitro ? 1.0 : 0.72,
+          this.isUsingNitro ? 1.0 : 0.72,
+          this.isUsingNitro ? 0.8 + Math.random() * 0.6 : 0.55 + Math.random() * 0.35,
+        );
       }
-
-      if (input.handbrake) {
-        // Handbrake locks ONLY rear wheels (~35% total braking force)
-        fLong -= Math.sign(vLong) * mass * 4.4;
-        brakingActive = true;
-      }
-    } else {
-      fLong -= Math.sign(vLong) * mass * (this.engineStalled ? 2.2 : 3.8);
     }
-
-    // Total longitudinal acceleration (clamped gentle hold at near-zero speed on brake!)
-    const totalLongF = fLong + fSlopeGravity + fAero + fRoll;
-    if (brakingActive && absSpeed < 0.45 && Math.abs(fSlopeGravity) < mass * 5.0) {
-      vLong = 0;
-      vLat = 0;
-    } else {
-      vLong += (totalLongF / mass) * dt;
-    }
-    const maxSpeedMs = (this.isUsingNitro ? cfg.topSpeedKmh * 1.25 : cfg.topSpeedKmh) / 3.6;
-    vLong = THREE.MathUtils.clamp(vLong, -14, maxSpeedMs);
-
-    // 5. Dynamic Weight Transfer + Pacejka-Inspired Friction Circle (FWD Understeer vs Handbrake!)
-    const instLongAccel = (vLong - this.lastForwardSpeed) / Math.max(0.001, dt);
-    this.lastForwardSpeed = vLong;
-    this.longAccelSmoothed += (THREE.MathUtils.clamp(instLongAccel, -12, 12) - this.longAccelSmoothed) * Math.min(1, dt * 8);
-
-    const cgH = 0.52;
-    const fzTransfer = (mass * this.longAccelSmoothed * cgH) / cfg.wheelBase;
-    const fzFront = Math.max(1200, mass * GRAVITY * 0.61 - fzTransfer);
-    const fzRear = Math.max(1000, mass * GRAVITY * 0.39 + fzTransfer);
-
-    const speedSafe = Math.max(1.8, Math.abs(vLong));
-    const lf = cfg.wheelBase * 0.39;
-    const lr = cfg.wheelBase * 0.61;
-    const alphaFront = Math.atan2(vLat + this.yawRate * lf, speedSafe) - this.steerAngle * Math.sign(vLong || 1);
-    const alphaRear = Math.atan2(vLat - this.yawRate * lr, speedSafe);
-
-    // Smooth Pacejka-inspired lateral tire forces
-    const pacejka = (alpha: number, fz: number, mu: number) =>
-      -mu * fz * Math.sin(1.55 * Math.atan(7.8 * alpha));
-
-    const muFront = this.inWater ? 0.36 : WHEEL_MU;
-    // Handbrake breaks REAR lateral traction sharply while front stays planted!
-    const muRear = this.inWater ? 0.34 : input.handbrake ? 0.34 : WHEEL_MU * 1.03;
-
-    // Friction circle attenuation on front axle under heavy throttle/braking (true FWD understeer!)
-    const frontLongRatio = Math.min(0.88, Math.abs(fLong * 0.72) / (muFront * fzFront + 1));
-    const frontLatScale = Math.sqrt(Math.max(0.18, 1 - frontLongRatio * frontLongRatio));
-
-    const fLatFront = pacejka(alphaFront, fzFront, muFront) * frontLatScale;
-    const fLatRear = pacejka(alphaRear, fzRear, muRear);
-
-    if (absSpeed < 0.25) {
-      vLat = 0;
-      this.yawRate = 0;
-    } else if (absSpeed < 3.5) {
-      // Low-speed kinematic Ackermann steering (parking maneuver precision!)
-      const turnRadius = cfg.wheelBase / Math.tan(Math.max(0.001, Math.abs(this.steerAngle)));
-      const targetYawRate = Math.sign(this.steerAngle) * (vLong / Math.max(2.5, turnRadius));
-      this.yawRate = THREE.MathUtils.lerp(this.yawRate, targetYawRate, Math.min(1, dt * 12));
-      this.yaw += this.yawRate * dt;
-      vLat *= Math.max(0, 1 - dt * 10);
-    } else {
-      const izz = mass * 1.48;
-      const sumLat = fLatFront * Math.cos(this.steerAngle) + fLatRear;
-      const yawTorque = fLatFront * Math.cos(this.steerAngle) * lf - fLatRear * lr;
-      vLat += (sumLat / mass - vLong * this.yawRate) * dt;
-      this.yawRate += (yawTorque / izz) * dt;
-      this.yawRate *= Math.max(0, 1 - dt * 1.35);
-      this.yaw += this.yawRate * dt;
-    }
-
-    // Hydrodynamic water drag
-    if (this.inWater) {
-      const drag = Math.max(0, 1 - (1.85 + Math.abs(vLong) * 0.16) * dt);
-      vLong *= drag;
-      vLat *= drag;
-      this.yawRate *= drag;
-    }
-
-    this.latAccelSmoothed += (THREE.MathUtils.clamp(vLong * this.yawRate, -11, 11) - this.latAccelSmoothed) * Math.min(1, dt * 9);
 
     // Light updates
+    const brakingActive = this.physics.brakingActive;
+    const reversingActive = this.physics.reversingActive;
     for (const mat of this.tailLightMats) {
       mat.emissiveIntensity = brakingActive ? 3.8 : this.lightsOn ? 1.6 : 0.45;
     }
     for (const mat of this.reverseLightMats) {
-      mat.emissiveIntensity = reversingActive || vLong < -0.4 ? 3.2 : 0.0;
+      mat.emissiveIntensity = reversingActive || this.physics.vLong < -0.4 ? 3.2 : 0.0;
     }
 
-    this.isDrifting =
-      !this.inWater &&
-      ((input.handbrake && absSpeed > 5.0) || (Math.abs(alphaRear) > 0.24 && absSpeed > 8.0));
-
+    // Refresh basis vectors after yaw update
     this.tempForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     this.tempRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-    this.velocity
-      .set(0, 0, 0)
-      .addScaledVector(this.tempForward, vLong)
-      .addScaledVector(this.tempRight, vLat);
 
-    // 6. Substepped Swept Motion + Universal Collision System (Buildings, Guardrails, Traffic, Props, Pedestrians!)
+    // 4. Substepped Swept Motion + Universal Collision System
     const totalStepDist = Math.hypot(this.velocity.x * dt, this.velocity.z * dt);
     const substeps = Math.max(1, Math.min(8, Math.ceil(totalStepDist / 0.28)));
     const subDt = dt / substeps;
@@ -578,11 +503,12 @@ export class VehicleController {
     const rearOffset = -Math.max(0.95, halfL - 0.6);
 
     let maxImpact = 0;
+    let collidedExternally = false;
+    let yawImpulse = 0;
     for (let s = 0; s < substeps; s++) {
       this.position.x += this.velocity.x * subDt;
       this.position.z += this.velocity.z * subDt;
 
-      // Static building & guardrail polygons
       for (const fOff of [frontOffset, 0, rearOffset]) {
         const px = this.position.x + this.tempForward.x * fOff;
         const pz = this.position.z + this.tempForward.z * fOff;
@@ -590,12 +516,14 @@ export class VehicleController {
         if (fpHit.hit) {
           this.position.x += fpHit.pushX;
           this.position.z += fpHit.pushZ;
+          collidedExternally = true;
         }
         this.tempProbePos.set(px, this.position.y, pz);
         const wall = collision.checkWallSlide(this.tempProbePos, this.velocity, hullRadius, 0.9);
         if (wall.hitWall) {
           this.position.x += wall.pushOut.x;
           this.position.z += wall.pushOut.z;
+          collidedExternally = true;
           const wallSpd = Math.abs(this.speedMs);
           maxImpact = Math.max(maxImpact, wallSpd * 0.55);
           if (wallSpd > 3.2) {
@@ -611,7 +539,6 @@ export class VehicleController {
         }
       }
 
-      // Universal Dynamic Collider System (trees, poles, parked cars, SAT traffic, police, pedestrians!)
       if (dynamicColliders) {
         const hits = dynamicColliders.resolveVehicleCollisions(
           this.position,
@@ -622,6 +549,7 @@ export class VehicleController {
           mass,
         );
         for (const h of hits) {
+          collidedExternally = true;
           if (h.relSpeed > 1.8) {
             maxImpact = Math.max(maxImpact, h.relSpeed);
             if (h.kind === 'traffic' || h.kind === 'police' || h.kind === 'parkedCar' || h.kind === 'prop') {
@@ -631,7 +559,7 @@ export class VehicleController {
               this.pendingCameraShake = Math.max(this.pendingCameraShake, Math.min(1, h.relSpeed / 15));
               if (h.kind !== 'prop') {
                 const cross = this.tempForward.x * h.normalZ - this.tempForward.z * h.normalX;
-                this.yawRate += cross * Math.min(2.2, h.relSpeed * 0.12);
+                yawImpulse += cross * Math.min(2.2, h.relSpeed * 0.12);
                 this.spawnSparks(this.position.x - h.normalX * halfW, this.position.y + 0.6, this.position.z - h.normalZ * halfW);
               }
             }
@@ -646,18 +574,15 @@ export class VehicleController {
         }
       }
     }
+    if (collidedExternally) {
+      this.physics.syncFromWorldVelocity(this.velocity.x, this.velocity.z, yawImpulse);
+    }
     if (maxImpact > 1.8) {
       this.lastImpactSpeed = maxImpact * 3.6;
       onImpact?.(Math.min(1, maxImpact / 14));
     }
 
-    // 7. Water Sinking OR True 4-Wheel 3-Ray Fan Spring-Damper Suspension
-    const hw = cfg.trackWidth * 0.5;
-    const hl = cfg.wheelBase * 0.5;
-    const wheelOffsets: Array<[number, number]> = [
-      [-hw, -hl], [hw, -hl], [-hw, hl], [hw, hl],
-    ];
-
+    // 5. Water Sinking OR Grounded 4-Wheel Vertical Tracking & Body Pitch/Roll
     if (this.inWater && wInfo.waterY - wInfo.seabedY >= 0.35) {
       const targetSinkDepth = wInfo.waterY - wInfo.seabedY;
       this.splashTimer += dt;
@@ -686,56 +611,16 @@ export class VehicleController {
       this.roll += (Math.sin(performance.now() * 0.0022) * 0.06 * (1 - this.floodLevel * 0.6) - this.roll) * Math.min(1, dt * 2.4);
       this.wheelContacts = 0;
     } else {
-      // True 3-Ray Wheel Contact Fan + Spring-Damper Suspension
-      this.tempLocalUp.set(0, 1, 0);
-      let hitCount = 0;
-      let avgHitY = 0;
-      const avgNormal = new THREE.Vector3();
-      const rawHits: Array<number | null> = [null, null, null, null];
-
-      const quarterMass = mass * 0.25;
-      const omegaN = 2 * Math.PI * SUSP_FREQ;
-      const kSpring = quarterMass * omegaN * omegaN;
-      const cDamp = 2 * SUSP_DAMP_RATIO * Math.sqrt(kSpring * quarterMass);
-      let totalSuspForce = 0;
-
-      for (let i = 0; i < 4; i++) {
-        const [lx, lz] = wheelOffsets[i];
-        this.tempWheelMount.set(
-          this.position.x + this.tempRight.x * lx + this.tempForward.x * -lz,
-          this.position.y + REST_LENGTH,
-          this.position.z + this.tempRight.z * lx + this.tempForward.z * -lz,
-        );
-        const hit = collision.raycastWheelFan(this.tempWheelMount, this.tempLocalUp, this.tempForward, 2.2);
-        if (hit) {
-          rawHits[i] = hit.point.y;
-          avgHitY += hit.point.y;
-          avgNormal.add(hit.normal);
-          hitCount++;
-          const comp = THREE.MathUtils.clamp(REST_LENGTH - (hit.point.y < this.position.y ? 0 : this.position.y - hit.point.y), 0, REST_LENGTH);
-          const vComp = (comp - this.prevCompression[i]) / Math.max(0.001, dt);
-          this.prevCompression[i] = comp;
-          this.wheelCompression[i] = comp;
-          totalSuspForce += Math.max(0, kSpring * comp + cDamp * vComp);
-        }
-      }
-
       this.wheelContacts = hitCount;
       if (hitCount > 0) {
-        avgHitY /= hitCount;
-        avgNormal.normalize();
-        this.groundNormal.lerp(avgNormal, Math.min(1, dt * 10)).normalize();
         this.groundMissTimer = 0;
-
         for (let i = 0; i < 4; i++) {
           const h = rawHits[i] ?? avgHitY;
           this.wheelHeights[i] += (h - this.wheelHeights[i]) * Math.min(1, dt * 20);
         }
 
-        // Smooth spring-clamped vertical chassis tracking (zero crest launch, zero ramp bounce!)
         const targetY = (this.wheelHeights[0] + this.wheelHeights[1] + this.wheelHeights[2] + this.wheelHeights[3]) * 0.25;
-        const clampedSuspStep = THREE.MathUtils.clamp((totalSuspForce / mass) * dt, -0.15, 0.15);
-        this.smoothedChassisY += (targetY - this.smoothedChassisY) * Math.min(1, dt * 18) + clampedSuspStep * 0.02;
+        this.smoothedChassisY += (targetY - this.smoothedChassisY) * Math.min(1, dt * 18);
         this.position.y = this.smoothedChassisY;
         this.lastValidY = this.smoothedChassisY;
         this.verticalVel = 0;
@@ -747,10 +632,8 @@ export class VehicleController {
 
         const roadPitch = THREE.MathUtils.clamp(Math.atan2(frontY - rearY, cfg.wheelBase), -0.4, 0.4);
         const roadRoll = THREE.MathUtils.clamp(Math.atan2(rightY - leftY, cfg.trackWidth), -0.3, 0.3);
-        const divePitch = THREE.MathUtils.clamp(this.longAccelSmoothed * 0.0052, -0.055, 0.04);
-        const bodyRoll = THREE.MathUtils.clamp(-this.latAccelSmoothed * 0.0068, -0.08, 0.08);
-        this.pitch += (roadPitch + divePitch - this.pitch) * Math.min(1, dt * 12);
-        this.roll += (roadRoll + bodyRoll - this.roll) * Math.min(1, dt * 12);
+        this.pitch += (roadPitch + this.physics.bodyPitchOffset - this.pitch) * Math.min(1, dt * 12);
+        this.roll += (roadRoll + this.physics.bodyRollOffset - this.roll) * Math.min(1, dt * 12);
       } else {
         this.groundMissTimer += dt;
         if (this.groundMissTimer < GROUND_GRACE_SEC) {
@@ -764,15 +647,18 @@ export class VehicleController {
       }
     }
 
-    // Rotate & steer wheels accurately
-    this.wheelSpin -= (vLong / cfg.wheelRadius) * dt;
+    // 6. Independent Visual Wheel Articulation (Hub Travel + Ackermann Steer + Individual Spin/Lock!)
     for (let i = 0; i < 4; i++) {
-      this.wheelMeshes[i].rotation.x = this.wheelSpin;
-      if (i < 2) this.wheelPivots[i].rotation.y = this.steerAngle;
+      const w = this.physics.wheels[i];
+      if (this.wheelMeshes[i]) this.wheelMeshes[i].rotation.x = w.spinAngle;
+      if (this.wheelPivots[i]) {
+        this.wheelPivots[i].position.y = this.baseWheelY + w.hubOffsetY;
+        if (i < 2) this.wheelPivots[i].rotation.y = w.steerAngle;
+      }
     }
 
     // Dual-filtered cobblestone / gravel / offroad surface rumble (zero eye strain!)
-    const rum = this.rumble.update(this.inWater || this.wheelContacts === 0 ? 'asphalt' : surfaceKind, vLong, dt);
+    const rum = this.rumble.update(this.inWater || this.wheelContacts === 0 ? 'asphalt' : surfaceKind, this.physics.vLong, dt);
     this.lastCameraRumble.bob = rum.cameraBob;
     this.lastCameraRumble.roll = rum.cameraRoll;
     this.lastRumbleIntensity = rum.intensity;
@@ -796,35 +682,64 @@ export class VehicleController {
   }
 
   private updateFX(dt: number, wheelOffsets: Array<[number, number]>): void {
-    if (this.isDrifting) {
-      this.smokeTimer += dt;
-      this.skidTimer += dt;
-      for (const idx of [2, 3]) {
-        const [lx, lz] = wheelOffsets[idx];
+    const speedKmh = this.speedKmh;
+    const velHeading = speedKmh > 3 ? Math.atan2(this.velocity.x, this.velocity.z) : this.yaw;
+
+    this.smokeTimer += dt;
+    this.skidTimer += dt;
+    let emitSmoke = false;
+    let emitSkid = false;
+
+    if (!this.inWater && speedKmh > 10) {
+      for (let i = 0; i < 4; i++) {
+        const w = this.physics.wheels[i];
+        if (!w.isGrounded || w.combinedSlip <= 0.45) continue;
+        const slipStrength = Math.min(1, (w.combinedSlip - 0.45) / 0.9);
+        const [lx, lz] = wheelOffsets[i];
         const wx = this.position.x + this.tempRight.x * lx + this.tempForward.x * -lz;
         const wz = this.position.z + this.tempRight.z * lx + this.tempForward.z * -lz;
-        const wy = this.position.y + 0.04;
-        if (this.smokeTimer >= 0.036) this.spawnFX(wx, wy + 0.14, wz, 0xdde3ea, 0.34, 0.78, 1.9);
-        if (this.skidTimer >= 0.035) this.spawnSkid(wx, wy, wz);
+        const groundY = w.groundY + 0.028;
+
+        if (this.smokeTimer >= 0.055) {
+          this.spawnFX(
+            wx,
+            groundY + 0.08,
+            wz,
+            0xe6ebf2,
+            0.16 + slipStrength * 0.16,
+            0.62 + slipStrength * 0.25,
+            1.15 + slipStrength * 0.85,
+            0.45,
+          );
+          emitSmoke = true;
+        }
+        if (this.skidTimer >= 0.028) {
+          this.spawnSkid(wx, groundY, wz, velHeading);
+          emitSkid = true;
+        }
       }
-      if (this.smokeTimer >= 0.036) this.smokeTimer = 0;
-      if (this.skidTimer >= 0.035) this.skidTimer = 0;
     }
+    if (emitSmoke || this.smokeTimer >= 0.06) this.smokeTimer = 0;
+    if (emitSkid || this.skidTimer >= 0.035) this.skidTimer = 0;
 
     for (let i = this.fxPool.length - 1; i >= 0; i--) {
       const p = this.fxPool[i];
       p.age += dt;
       if (p.age >= p.life) {
-        this.effectsGroup.remove(p.mesh);
-        (p.mesh.material as THREE.Material).dispose();
+        this.effectsGroup.remove(p.obj);
+        p.mat.dispose();
         this.fxPool.splice(i, 1);
         continue;
       }
       const t = p.age / p.life;
-      p.mesh.position.addScaledVector(p.vel, dt);
-      if (p.isSpark) p.vel.y -= 9.8 * dt;
-      p.mesh.scale.setScalar(p.isSpark ? 0.25 * (1 - t) : 0.6 + t * p.expand);
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = p.startOpacity * (1 - t);
+      p.obj.position.addScaledVector(p.vel, dt);
+      if (p.isSpark) {
+        p.vel.y -= 9.8 * dt;
+        p.obj.scale.setScalar(0.25 * (1 - t));
+      } else {
+        p.obj.scale.setScalar(p.startScale + t * p.expand);
+      }
+      p.mat.opacity = p.startOpacity * (1 - t);
     }
 
     for (let i = this.foamRings.length - 1; i >= 0; i--) {
@@ -844,7 +759,7 @@ export class VehicleController {
     for (let i = this.skidPool.length - 1; i >= 0; i--) {
       const s = this.skidPool[i];
       s.age += dt;
-      if (s.age > 12) {
+      if (s.age > 14) {
         this.effectsGroup.remove(s.mesh);
         this.skidPool.splice(i, 1);
       }
@@ -855,23 +770,51 @@ export class VehicleController {
     if (this.fxPool.length >= MAX_FX) {
       const oldest = this.fxPool.shift();
       if (oldest) {
-        this.effectsGroup.remove(oldest.mesh);
-        (oldest.mesh.material as THREE.Material).dispose();
+        this.effectsGroup.remove(oldest.obj);
+        oldest.mat.dispose();
       }
     }
-    const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity, depthWrite: false });
-    const mesh = new THREE.Mesh(this.fxGeo, mat);
-    mesh.position.set(x + (Math.random() - 0.5) * 0.2, y, z + (Math.random() - 0.5) * 0.2);
-    this.effectsGroup.add(mesh);
-    this.fxPool.push({
-      mesh,
-      vel: new THREE.Vector3((Math.random() - 0.5) * (isSpark ? 5.5 : 2.0), vy + Math.random() * 1.4, (Math.random() - 0.5) * (isSpark ? 5.5 : 2.0)),
-      age: 0,
-      life,
-      expand,
-      startOpacity: opacity,
-      isSpark,
-    });
+    if (isSpark) {
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity, depthWrite: false });
+      const mesh = new THREE.Mesh(this.fxGeo, mat);
+      mesh.position.set(x + (Math.random() - 0.5) * 0.2, y, z + (Math.random() - 0.5) * 0.2);
+      this.effectsGroup.add(mesh);
+      this.fxPool.push({
+        obj: mesh,
+        mat,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 5.5, vy + Math.random() * 1.4, (Math.random() - 0.5) * 5.5),
+        age: 0,
+        life,
+        startScale: 0.25,
+        expand,
+        startOpacity: opacity,
+        isSpark: true,
+      });
+    } else {
+      const mat = new THREE.SpriteMaterial({
+        map: this.smokeTex,
+        color: colorHex,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(x + (Math.random() - 0.5) * 0.24, y, z + (Math.random() - 0.5) * 0.24);
+      const startScale = 0.72;
+      sprite.scale.setScalar(startScale);
+      this.effectsGroup.add(sprite);
+      this.fxPool.push({
+        obj: sprite,
+        mat,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 1.1, vy + Math.random() * 0.55, (Math.random() - 0.5) * 1.1),
+        age: 0,
+        life,
+        startScale,
+        expand,
+        startOpacity: opacity,
+        isSpark: false,
+      });
+    }
   }
 
   private spawnSparks(x: number, y: number, z: number): void {
@@ -894,14 +837,14 @@ export class VehicleController {
     this.spawnFX(x, y, z, 0xe8fbff, 0.65, 1.2, 0.4, 1.5);
   }
 
-  private spawnSkid(x: number, y: number, z: number): void {
+  private spawnSkid(x: number, y: number, z: number, velHeading: number): void {
     if (this.skidPool.length >= MAX_SKIDS) {
       const oldest = this.skidPool.shift();
       if (oldest) this.effectsGroup.remove(oldest.mesh);
     }
     const mesh = new THREE.Mesh(this.skidGeo, this.skidMat);
     mesh.position.set(x, y, z);
-    mesh.rotation.y = this.yaw;
+    mesh.rotation.y = velHeading;
     this.effectsGroup.add(mesh);
     this.skidPool.push({ mesh, age: 0 });
   }
@@ -922,6 +865,7 @@ export class VehicleController {
     this.exhaustFlame = null;
 
     if (cfg.id === 'punto') {
+      this.baseWheelY = cfg.wheelRadius + 0.01;
       const rig = buildFiatPuntoModel(this.plateTexture, cfg.wheelRadius, cfg.wheelBase, cfg.trackWidth);
       this.chassisGroup.add(rig.root);
       this.wheelPivots = rig.wheelPivots;
@@ -937,6 +881,7 @@ export class VehicleController {
       return;
     }
 
+    this.baseWheelY = cfg.wheelRadius;
     const altGroup = new THREE.Group();
     const bodyMat = new THREE.MeshPhysicalMaterial({ color: cfg.bodyColor, metalness: 0.62, roughness: 0.22, clearcoat: 1.0, clearcoatRoughness: 0.08 });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.08, metalness: 0.9 });
@@ -981,7 +926,7 @@ export class VehicleController {
   }
 
   public clearEffects(): void {
-    for (const p of this.fxPool) { this.effectsGroup.remove(p.mesh); (p.mesh.material as THREE.Material).dispose(); }
+    for (const p of this.fxPool) { this.effectsGroup.remove(p.obj); p.mat.dispose(); }
     this.fxPool.length = 0;
     for (const r of this.foamRings) { this.effectsGroup.remove(r.mesh); (r.mesh.material as THREE.Material).dispose(); }
     this.foamRings.length = 0;
@@ -992,6 +937,7 @@ export class VehicleController {
   public dispose(): void {
     this.clearEffects();
     this.fxGeo.dispose();
+    this.smokeTex.dispose();
     this.foamGeo.dispose();
     this.skidGeo.dispose();
     this.skidMat.dispose();

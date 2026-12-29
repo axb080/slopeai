@@ -4,7 +4,9 @@ export class SoundEngine {
   private underwaterFilter: BiquadFilterNode | null = null;
   private engineOsc: OscillatorNode | null = null;
   private engineSubOsc: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
+  private screechFilter: BiquadFilterNode | null = null;
   private screechGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
@@ -49,10 +51,11 @@ export class SoundEngine {
         data[i] = Math.random() * 2 - 1;
       }
 
-      // Engine hum (sawtooth + sub triangle through lowpass)
+      // Engine hum (sawtooth + sub triangle through dynamic throttle-modulated lowpass)
       const engineFilter = this.ctx.createBiquadFilter();
       engineFilter.type = 'lowpass';
       engineFilter.frequency.value = 340;
+      this.engineFilter = engineFilter;
       this.engineGain = this.ctx.createGain();
       this.engineGain.gain.value = 0;
 
@@ -71,14 +74,15 @@ export class SoundEngine {
       this.engineOsc.start();
       this.engineSubOsc.start();
 
-      // Tire screech (bandpass filtered noise)
+      // Tire screech (bandpass filtered noise modulated by continuous tire slip!)
       const screechSrc = this.ctx.createBufferSource();
       screechSrc.buffer = this.noiseBuffer;
       screechSrc.loop = true;
       const screechFilter = this.ctx.createBiquadFilter();
       screechFilter.type = 'bandpass';
-      screechFilter.frequency.value = 1850;
-      screechFilter.Q.value = 4.5;
+      screechFilter.frequency.value = 1650;
+      screechFilter.Q.value = 4.2;
+      this.screechFilter = screechFilter;
       this.screechGain = this.ctx.createGain();
       this.screechGain.gain.value = 0;
       screechSrc.connect(screechFilter);
@@ -171,18 +175,27 @@ export class SoundEngine {
     return this.muted;
   }
 
-  public update(inVehicle: boolean, rpm: number, speedKmh: number, drifting: boolean): void {
+  public update(inVehicle: boolean, rpm: number, speedKmh: number, tireSlip: number | boolean, throttleLoad = 0.3): void {
     if (!this.unlocked || !this.ctx || !this.engineGain || !this.engineOsc || !this.engineSubOsc || !this.screechGain || !this.windGain) {
       return;
     }
 
     const now = this.ctx.currentTime;
+    const slipAmt = typeof tireSlip === 'boolean' ? (tireSlip ? 0.85 : 0) : Math.max(0, Math.min(1, tireSlip));
+    const load = Math.max(0, Math.min(1, throttleLoad));
     if (inVehicle) {
-      const freq = 52 + rpm * 155;
-      this.engineOsc.frequency.setTargetAtTime(freq, now, 0.05);
-      this.engineSubOsc.frequency.setTargetAtTime(freq * 0.5, now, 0.05);
-      this.engineGain.gain.setTargetAtTime(0.08 + rpm * 0.08, now, 0.06);
-      this.screechGain.gain.setTargetAtTime(drifting ? 0.14 : 0, now, 0.04);
+      const freq = 52 + rpm * 165;
+      this.engineOsc.frequency.setTargetAtTime(freq, now, 0.045);
+      this.engineSubOsc.frequency.setTargetAtTime(freq * 0.5, now, 0.045);
+      if (this.engineFilter) {
+        const cutoff = 240 + rpm * 260 + load * 180;
+        this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.06);
+      }
+      this.engineGain.gain.setTargetAtTime(0.07 + rpm * 0.075 + load * 0.03, now, 0.05);
+      if (this.screechFilter) {
+        this.screechFilter.frequency.setTargetAtTime(1350 + slipAmt * 750, now, 0.05);
+      }
+      this.screechGain.gain.setTargetAtTime(slipAmt * 0.16, now, 0.04);
     } else {
       this.engineGain.gain.setTargetAtTime(0, now, 0.1);
       this.screechGain.gain.setTargetAtTime(0, now, 0.05);
@@ -190,6 +203,37 @@ export class SoundEngine {
 
     const windAmt = 0.018 + Math.min(0.11, (speedKmh / 240) * 0.11);
     this.windGain.gain.setTargetAtTime(windAmt, now, 0.1);
+  }
+
+  public playExhaustPop(): void {
+    if (!this.unlocked || !this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(145 + Math.random() * 25, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.09);
+    og.gain.setValueAtTime(0.16, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.1);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 680 + Math.random() * 220;
+    bp.Q.value = 1.6;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.13, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    src.start(now, Math.random() * 0.8, 0.095);
   }
 
   public playHorn(): void {

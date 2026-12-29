@@ -30,6 +30,8 @@ export interface CameraFeelExtras {
   steer?: number;      // -1..1 for subtle corner lean
   rumbleBob?: number;
   rumbleRoll?: number;
+  velocityYaw?: number; // world heading of velocity vector for drift follow
+  driftAngle?: number;  // radians
 }
 
 export class CameraRig {
@@ -241,9 +243,16 @@ export class CameraRig {
       this.currentPos.lerp(this.desiredPos, 1 - Math.exp(-dt * 24));
       this.currentLook.lerp(this.desiredLook, 1 - Math.exp(-dt * 24));
     } else {
-      // 2nd-order damped spring chase heading (smooth turn-in lag & settle!)
+      // 2nd-order damped spring chase heading blended with velocityYaw during drifts!
+      // Showcases sideways Fiat Punto (IL 04 DOE) with counter-steered wheels & tire smoke.
       if (this.mode === 'chase' && inVehicle && speedKmh > 3.5) {
-        [this.orbitYaw, this.headingVel] = stepSpringAngle(this.orbitYaw, this.headingVel, targetYaw, dt, 5.2, 0.78);
+        let chaseTargetYaw = targetYaw;
+        const absDrift = Math.abs(extras?.driftAngle ?? 0);
+        if (speedKmh > 14 && extras?.velocityYaw !== undefined && absDrift > 0.1) {
+          const velWeight = Math.min(0.68, ((absDrift - 0.1) / 0.45) * 0.68);
+          chaseTargetYaw = wrapAngle(targetYaw + wrapAngle(extras.velocityYaw - targetYaw) * velWeight);
+        }
+        [this.orbitYaw, this.headingVel] = stepSpringAngle(this.orbitYaw, this.headingVel, chaseTargetYaw, dt, 5.2, 0.78);
       } else if (!inVehicle) {
         this.orbitDistance = Math.min(this.orbitDistance, 9.5);
       }

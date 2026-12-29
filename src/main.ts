@@ -154,6 +154,10 @@ class WorldDriveGame {
         this.vehicle.manualShifting = enabled;
         this.hud.showToast(`Transmission: ${enabled ? 'Manual (Q/E)' : 'Automatic'}`);
       },
+      onDrivetrainChange: (mode) => {
+        this.vehicle.drivetrainMode = mode;
+        this.hud.showToast(`Drivetrain: ${this.vehicle.drivetrainLabel}`);
+      },
       onArcadeBoostToggle: (enabled) => {
         this.vehicle.arcadeBoost = enabled;
         this.hud.showToast(`Arcade Boost: ${enabled ? 'ON' : 'OFF'}`);
@@ -236,6 +240,7 @@ class WorldDriveGame {
 
     this.vehicle = new VehicleController(0);
     this.vehicle.setDriverPresent(true);
+    this.vehicle.onExhaustPop = () => this.audio.playExhaustPop();
     this.vehicle.onCollisionEvent = (ev) => {
       if (ev.kind === 'traffic' || ev.kind === 'police' || ev.kind === 'pedestrian') {
         this.police.reportIncident(ev.kind, ev.id, ev.impactSpeedMs);
@@ -662,6 +667,7 @@ class WorldDriveGame {
               (i) => this.audio.playWaterSplash(i),
               (i) => this.audio.playImpactThud(i),
               surfaceKind,
+              WEATHER_UNIFORMS.wetness.value,
             );
             if (this.vehicle.pendingCameraShake > 0) {
               this.cameraRig.triggerShake(this.vehicle.pendingCameraShake);
@@ -669,7 +675,7 @@ class WorldDriveGame {
             }
             if (this.vehicle.autoRecoverTimer >= AUTO_RECOVER_AFTER_SEC) this.recoverVehicle();
           } else {
-            this.vehicle.update(dt, { throttle: 0, steer: 0, handbrake: false, nitro: false }, this.collision, this.dynamicColliders, this.water, undefined, undefined, surfaceKind);
+            this.vehicle.update(dt, { throttle: 0, steer: 0, handbrake: false, nitro: false }, this.collision, this.dynamicColliders, this.water, undefined, undefined, surfaceKind, WEATHER_UNIFORMS.wetness.value);
             this.player.update(dt, move, this.cameraRig.activeYaw, this.collision, (sp) => this.audio.playFootstep(sp), this.dynamicColliders);
           }
 
@@ -707,6 +713,8 @@ class WorldDriveGame {
               steer: move.right,
               rumbleBob: this.vehicle.lastCameraRumble.bob,
               rumbleRoll: this.vehicle.lastCameraRumble.roll,
+              velocityYaw: this.vehicle.velocityYaw,
+              driftAngle: this.vehicle.driftAngleRad,
             },
           );
         }
@@ -719,7 +727,8 @@ class WorldDriveGame {
           this.inVehicle && this.cameraRig.mode !== 'photo' && !this.vehicle.engineStalled,
           this.vehicle.rpmNormalized,
           speedKmh,
-          this.vehicle.isDrifting,
+          this.vehicle.tireSlipIntensity,
+          this.vehicle.throttleLoad,
         );
         this.audio.setEnvironmentAudio(
           this.atmosphere.rain,
@@ -800,6 +809,8 @@ class WorldDriveGame {
           damagePct: this.vehicle.damage.total * 100,
           police: policeSnap,
           surfaceKind,
+          driftAngleDeg: this.inVehicle ? this.vehicle.driftAngleDeg : 0,
+          tireSlipIntensity: this.inVehicle ? this.vehicle.tireSlipIntensity : 0,
           remoteBlips: this.multiplayer.getRemoteBlips(pos.x, pos.z),
         });
         this.refreshMultiplayerUI();

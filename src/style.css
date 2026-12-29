@@ -290,6 +290,24 @@ body {
   gap: 10px;
 }
 
+.drift-badge {
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.92), rgba(239, 68, 68, 0.92));
+  border: 1px solid rgba(255, 237, 213, 0.55);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  box-shadow: 0 0 18px rgba(249, 115, 22, 0.55), 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+.drift-badge.hidden {
+  display: none;
+}
+
 .speed-card {
   position: relative;
   z-index: 2;
