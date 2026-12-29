@@ -614,7 +614,7 @@ export class ChunkManager {
   }
 
   public getAttributions(): string[] {
-    return ['© OpenStreetMap · OpenFreeMap · Pure PBR'];
+    return ['© OpenStreetMap · OpenFreeMap · Poly Haven CC0'];
   }
 
   public getTelemetry(): ChunkTelemetry {

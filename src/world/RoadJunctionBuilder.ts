@@ -600,8 +600,8 @@ export function buildRoadJunctions(
     const apronGeo = buildConformalStarPolygon(node.x, node.z, apronPts, sampleY, 0.055, 4.0, 0);
     if (apronGeo) junctionApronGeoms.push(apronGeo);
 
-    // Terrain-conformed rounded sidewalk apron flush with flanking sidewalks (+0.11m + grounded -0.22m skirt!)
-    const swApronGeo = buildConformalStarPolygon(node.x, node.z, outerPts, sampleY, 0.11, 3.0, 0.22);
+    // Terrain-conformed rounded sidewalk apron flush with flanking sidewalks (+0.11m, matching 2.8m world UVs!)
+    const swApronGeo = buildConformalStarPolygon(node.x, node.z, outerPts, sampleY, 0.11, 2.8, 0.22);
     if (swApronGeo) junctionSidewalkGeoms.push(swApronGeo);
   }
 

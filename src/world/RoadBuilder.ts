@@ -341,7 +341,27 @@ export function buildFlankingSidewalks(
         );
       }
       for (let k = 0; k < 6; k++) norm.push(0, 1, 0);
-      uv.push(0, a.v, 0, b.v, 1, a.v, 0, b.v, 1, b.v, 1, a.v);
+      // World-space metric UVs matching junctionSidewalkGeoms (2.8m) so pavers flow seamlessly around corners!
+      const swUv = 2.8;
+      if (side > 0) {
+        uv.push(
+          a.ox / swUv, a.oz / swUv,
+          b.ox / swUv, b.oz / swUv,
+          a.ix / swUv, a.iz / swUv,
+          b.ox / swUv, b.oz / swUv,
+          b.ix / swUv, b.iz / swUv,
+          a.ix / swUv, a.iz / swUv,
+        );
+      } else {
+        uv.push(
+          a.ix / swUv, a.iz / swUv,
+          b.ix / swUv, b.iz / swUv,
+          a.ox / swUv, a.oz / swUv,
+          b.ix / swUv, b.iz / swUv,
+          b.ox / swUv, b.oz / swUv,
+          a.ox / swUv, a.oz / swUv,
+        );
+      }
 
       // Inner vertical curb riser flush against asphalt edge (+0.11 down to +0.02)
       const aCurbBot = a.iBaseY + 0.02;

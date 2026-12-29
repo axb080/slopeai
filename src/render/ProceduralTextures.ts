@@ -169,9 +169,9 @@ function createGroundPBR(aniso: number): SimplePBRSet {
   }
 
   const map = makeTex(c, THREE.SRGBColorSpace, aniso);
-  map.repeat.set(34, 34);
+  map.repeat.set(220, 220);
   const normalMap = buildNormalFromHeight(h, 1.1, aniso);
-  normalMap.repeat.set(34, 34);
+  normalMap.repeat.set(220, 220);
   return { map, normalMap };
 }
 
@@ -897,44 +897,71 @@ function createBarkPBR(aniso: number): SimplePBRSet {
 }
 
 function createAlphaLeafClusterTexture(aniso: number): THREE.CanvasTexture {
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
 
-  ctx.strokeStyle = '#3f2e1f';
-  ctx.lineWidth = 5;
+  // Organic branching woody twigs
+  ctx.strokeStyle = '#3b2b1e';
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(size * 0.5, size * 0.94);
-  ctx.lineTo(size * 0.5, size * 0.25);
-  ctx.moveTo(size * 0.5, size * 0.65);
-  ctx.lineTo(size * 0.24, size * 0.42);
-  ctx.moveTo(size * 0.5, size * 0.6);
-  ctx.lineTo(size * 0.78, size * 0.36);
+  ctx.moveTo(size * 0.5, size * 0.96);
+  ctx.quadraticCurveTo(size * 0.48, size * 0.58, size * 0.5, size * 0.22);
   ctx.stroke();
 
-  for (let i = 0; i < 76; i++) {
-    const a = hash2D(i, 1.3) * Math.PI * 2;
-    const r = Math.pow(hash2D(i, 2.7), 0.6) * 88;
-    const lx = size * 0.5 + Math.cos(a) * r;
-    const ly = size * 0.46 + Math.sin(a) * r * 0.92;
-    const rot = hash2D(i, 4.1) * Math.PI * 2;
-    const w = 15 + hash2D(i, 5.5) * 16;
-    const h = 24 + hash2D(i, 6.9) * 20;
-    const hue = 84 + (hash2D(i, 8.2) - 0.5) * 28;
-    const sat = 38 + hash2D(i, 9.1) * 20;
-    const light = 22 + (1 - ly / size) * 20 + (hash2D(i, 7.4) - 0.5) * 10;
-
-    ctx.save();
-    ctx.translate(lx, ly);
-    ctx.rotate(rot);
-    ctx.fillStyle = `hsl(${hue}, ${sat}%, ${light}%)`;
+  ctx.lineWidth = 6;
+  const branches: Array<[number, number, number, number]> = [
+    [0.5, 0.72, 0.2, 0.48],
+    [0.5, 0.66, 0.8, 0.44],
+    [0.5, 0.50, 0.24, 0.28],
+    [0.5, 0.46, 0.76, 0.26],
+    [0.34, 0.58, 0.16, 0.34],
+    [0.66, 0.54, 0.84, 0.32],
+  ];
+  for (const [x0, y0, x1, y1] of branches) {
     ctx.beginPath();
-    ctx.ellipse(0, 0, w * 0.5, h * 0.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    ctx.moveTo(x0 * size, y0 * size);
+    ctx.lineTo(x1 * size, y1 * size);
+    ctx.stroke();
+  }
+
+  // Multi-tier organic leaf clusters (shaded deep interior -> mid green -> sunlit tips)
+  const layers = [
+    { count: 140, radius: 190, lightBase: 16, lightRange: 8, wMin: 34, hMin: 44 },
+    { count: 180, radius: 180, lightBase: 26, lightRange: 10, wMin: 26, hMin: 36 },
+    { count: 120, radius: 155, lightBase: 36, lightRange: 12, wMin: 20, hMin: 28 },
+  ];
+  for (let li = 0; li < layers.length; li++) {
+    const L = layers[li];
+    for (let i = 0; i < L.count; i++) {
+      const s = i + li * 317;
+      const a = hash2D(s, 1.3) * Math.PI * 2;
+      const r = Math.pow(hash2D(s, 2.7), 0.58) * L.radius;
+      const lx = size * 0.5 + Math.cos(a) * r;
+      const ly = size * 0.45 + Math.sin(a) * r * 0.88;
+      const rot = hash2D(s, 4.1) * Math.PI * 2;
+      const w = L.wMin + hash2D(s, 5.5) * 18;
+      const h = L.hMin + hash2D(s, 6.9) * 20;
+      const topLight = (1 - ly / size) * 12;
+      const hue = 82 + (hash2D(s, 8.2) - 0.5) * 26;
+      const sat = 36 + hash2D(s, 9.1) * 22;
+      const light = L.lightBase + topLight + (hash2D(s, 7.4) - 0.5) * L.lightRange;
+
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(rot);
+      ctx.fillStyle = `hsl(${hue}, ${sat}%, ${Math.max(11, Math.min(54, light))}%)`;
+      ctx.beginPath();
+      ctx.moveTo(0, -h * 0.55);
+      ctx.quadraticCurveTo(w * 0.65, -h * 0.1, 0, h * 0.55);
+      ctx.quadraticCurveTo(-w * 0.65, -h * 0.1, 0, -h * 0.55);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   return makeTex(canvas, THREE.SRGBColorSpace, aniso, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping);
@@ -1198,7 +1225,7 @@ export function createProceduralTextureLibrary(rawMaxAniso: number): ProceduralT
   const waterNormalA = reg(createWaterNormalTexture(1.37, 16, aniso));
   const waterNormalB = reg(createWaterNormalTexture(4.91, 22, aniso));
 
-  return {
+  const lib: ProceduralTextureLibrary = {
     ground,
     farmland,
     cobblestone,
@@ -1223,4 +1250,428 @@ export function createProceduralTextureLibrary(rawMaxAniso: number): ProceduralT
       tracked.length = 0;
     },
   };
+
+  void hydrateRealPBRTextures(lib);
+  return lib;
+}
+
+function loadImg(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+function paintCanvasTex(
+  tex: THREE.CanvasTexture,
+  size: number,
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void,
+): void {
+  const canvas = tex.image as HTMLCanvasElement;
+  if (!canvas || !canvas.getContext) return;
+  if (canvas.width !== size || canvas.height !== size) {
+    canvas.width = size;
+    canvas.height = size;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  draw(ctx, size, size);
+  tex.needsUpdate = true;
+}
+
+function drawArchWindow(
+  ctx: CanvasRenderingContext2D,
+  ectx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  seed: number,
+  warm = true,
+): void {
+  // Subtle recessed reveal shadow
+  ctx.fillStyle = 'rgba(18, 22, 28, 0.42)';
+  ctx.fillRect(x - 6, y - 6, w + 12, h + 12);
+  // Crisp outer window frame
+  ctx.fillStyle = '#dde1e6';
+  ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
+  // Reflective multi-tone glass pane with subtle interior curtain/blind variation
+  const tone = hash2D(seed * 2.1, x * 0.13 + y * 0.07);
+  const g = ctx.createLinearGradient(x, y, x, y + h);
+  if (tone < 0.33) {
+    g.addColorStop(0, '#5a7898');
+    g.addColorStop(0.55, '#2b4058');
+    g.addColorStop(1, '#1a2736');
+  } else if (tone < 0.66) {
+    g.addColorStop(0, '#44607c');
+    g.addColorStop(0.5, '#213347');
+    g.addColorStop(1, '#131f2e');
+  } else {
+    g.addColorStop(0, '#6a829a');
+    g.addColorStop(0.45, '#34495f');
+    g.addColorStop(1, '#202e3e');
+  }
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y, w, h);
+
+  // Subtle horizontal venetian blinds or curtain sheen on select windows
+  if (tone > 0.55) {
+    ctx.fillStyle = 'rgba(225, 220, 210, 0.22)';
+    ctx.fillRect(x + 2, y + 2, w - 4, h * (0.28 + (tone - 0.55) * 0.6));
+  }
+  // Diagonal sky reflection streak
+  ctx.fillStyle = 'rgba(205, 228, 250, 0.16)';
+  ctx.beginPath();
+  ctx.moveTo(x + 2, y + 2);
+  ctx.lineTo(x + w * 0.52, y + 2);
+  ctx.lineTo(x + w * 0.22, y + h - 2);
+  ctx.lineTo(x + 2, y + h - 2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Mullions
+  ctx.fillStyle = '#c8ced6';
+  ctx.fillRect(x + w * 0.5 - 2, y, 4, h);
+  ctx.fillRect(x, y + h * 0.42 - 1.5, w, 3);
+  // Dark bottom sill shadow + stone sill + drip stain
+  ctx.fillStyle = '#b4b9c0';
+  ctx.fillRect(x - 10, y + h + 3, w + 20, 12);
+  ctx.fillStyle = 'rgba(30, 32, 36, 0.22)';
+  const drip = ctx.createLinearGradient(0, y + h + 15, 0, y + h + 46);
+  drip.addColorStop(0, 'rgba(34, 32, 30, 0.22)');
+  drip.addColorStop(1, 'rgba(34, 32, 30, 0.0)');
+  ctx.fillStyle = drip;
+  ctx.fillRect(x - 8, y + h + 15, w + 16, 32);
+
+  if (hash2D(seed * 3.7, x * 0.09 + y * 0.05) < 0.44) {
+    ectx.fillStyle = warm ? '#ffc97a' : '#b8e0ff';
+    ectx.fillRect(x + 2, y + 2, w - 4, h - 4);
+  }
+}
+
+function paintRoadOverlay(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  asphaltImg: HTMLImageElement,
+  tier: 'primary' | 'secondary' | 'minor' | 'junction',
+): void {
+  // Base real Poly Haven asphalt_02 photograph!
+  ctx.drawImage(asphaltImg, 0, 0, w, h);
+  // Slightly deepen asphalt tone for crisp contrast against painted lane lines & car clearcoat
+  ctx.fillStyle = tier === 'primary' ? 'rgba(18, 22, 28, 0.28)' : tier === 'secondary' ? 'rgba(20, 24, 30, 0.20)' : 'rgba(24, 28, 34, 0.12)';
+  ctx.fillRect(0, 0, w, h);
+
+  if (tier === 'junction') return;
+
+  // Very subtle soft tire-wear tracks (zero harsh solid bars!)
+  const tracks = tier === 'primary' ? [0.16, 0.34, 0.66, 0.84] : [0.24, 0.76];
+  for (const t of tracks) {
+    const cx = w * t;
+    const g = ctx.createLinearGradient(cx - 48, 0, cx + 48, 0);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(0.5, 'rgba(8,10,14,0.16)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - 48, 0, 96, h);
+  }
+
+  // Painted edge shoulder lines
+  ctx.fillStyle = tier === 'minor' ? 'rgba(226, 230, 236, 0.42)' : 'rgba(235, 239, 244, 0.82)';
+  const ew = tier === 'minor' ? 8 : 12;
+  ctx.fillRect(18, 0, ew, h);
+  ctx.fillRect(w - 18 - ew, 0, ew, h);
+
+  if (tier === 'primary') {
+    ctx.fillStyle = 'rgba(236, 192, 58, 0.90)';
+    ctx.fillRect(w * 0.5 - 15, 0, 9, h);
+    ctx.fillRect(w * 0.5 + 6, 0, 9, h);
+    ctx.fillStyle = 'rgba(242, 245, 249, 0.84)';
+    for (const lx of [w * 0.25, w * 0.75]) {
+      ctx.fillRect(lx - 5, 40, 10, 270);
+      ctx.fillRect(lx - 5, 424, 10, 270);
+    }
+  } else if (tier === 'secondary') {
+    ctx.fillStyle = 'rgba(242, 245, 249, 0.86)';
+    ctx.fillRect(w * 0.5 - 8, 40, 16, 270);
+    ctx.fillRect(w * 0.5 - 8, 424, 16, 270);
+  } else {
+    ctx.fillStyle = 'rgba(232, 236, 242, 0.42)';
+    ctx.fillRect(w * 0.5 - 6, 70, 12, 210);
+    ctx.fillRect(w * 0.5 - 6, 454, 12, 210);
+  }
+
+  // Subtle asphalt wear speckles punched over painted lines so they look genuinely worn in!
+  for (let i = 0; i < 650; i++) {
+    ctx.fillStyle = 'rgba(42, 46, 52, 0.28)';
+    ctx.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+  }
+}
+
+async function hydrateRealPBRTextures(lib: ProceduralTextureLibrary): Promise<void> {
+  const base = `${import.meta.env.BASE_URL}textures/`;
+  const names = [
+    'asphalt_diff', 'asphalt_nor', 'asphalt_rough',
+    'sidewalk_diff', 'sidewalk_nor',
+    'grass_diff', 'grass_nor',
+    'cobble_diff', 'cobble_nor',
+    'farmland_diff', 'farmland_nor',
+    'concrete_diff', 'concrete_nor',
+    'plaster_diff', 'plaster_nor',
+    'roof_clay_diff', 'roof_clay_nor',
+    'roof_slate_diff', 'roof_slate_nor',
+    'metal_diff', 'metal_nor',
+    'bark_diff', 'bark_nor',
+    'gravel_diff', 'gravel_nor',
+  ] as const;
+
+  const loaded = await Promise.all(names.map((n) => loadImg(`${base}${n}.jpg`)));
+  const imgs: Partial<Record<(typeof names)[number], HTMLImageElement>> = {};
+  names.forEach((n, i) => {
+    if (loaded[i]) imgs[n] = loaded[i]!;
+  });
+
+  // 1. Direct Photographic Terrain, Sidewalk, Roof, Bridge, Gravel & Bark PBR Maps
+  if (imgs.grass_diff) paintCanvasTex(lib.ground.map, 768, (ctx, w, h) => {
+    ctx.drawImage(imgs.grass_diff!, 0, 0, w, h);
+  });
+  if (imgs.grass_nor) paintCanvasTex(lib.ground.normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.grass_nor!, 0, 0, w, h));
+
+  if (imgs.sidewalk_diff) paintCanvasTex(lib.sidewalk.map, 768, (ctx, w, h) => {
+    ctx.drawImage(imgs.sidewalk_diff!, 0, 0, w, h);
+    ctx.fillStyle = 'rgba(65, 72, 82, 0.16)';
+    ctx.fillRect(0, 0, w, h);
+  });
+  if (imgs.sidewalk_nor) paintCanvasTex(lib.sidewalk.normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.sidewalk_nor!, 0, 0, w, h));
+
+  if (imgs.cobble_diff) paintCanvasTex(lib.cobblestone.map, 768, (ctx, w, h) => ctx.drawImage(imgs.cobble_diff!, 0, 0, w, h));
+  if (imgs.cobble_nor) paintCanvasTex(lib.cobblestone.normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.cobble_nor!, 0, 0, w, h));
+
+  if (imgs.farmland_diff) paintCanvasTex(lib.farmland.map, 768, (ctx, w, h) => ctx.drawImage(imgs.farmland_diff!, 0, 0, w, h));
+  if (imgs.farmland_nor) paintCanvasTex(lib.farmland.normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.farmland_nor!, 0, 0, w, h));
+
+  if (imgs.gravel_diff) paintCanvasTex(lib.gravelRoad.map, 768, (ctx, w, h) => ctx.drawImage(imgs.gravel_diff!, 0, 0, w, h));
+  if (imgs.gravel_nor) paintCanvasTex(lib.gravelRoad.normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.gravel_nor!, 0, 0, w, h));
+
+  if (imgs.concrete_diff) paintCanvasTex(lib.bridgeConcrete.map, 768, (ctx, w, h) => ctx.drawImage(imgs.concrete_diff!, 0, 0, w, h));
+  if (imgs.concrete_nor) paintCanvasTex(lib.bridgeConcrete.normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.concrete_nor!, 0, 0, w, h));
+
+  if (imgs.roof_clay_diff) paintCanvasTex(lib.roofs['roof-terracotta'].map, 768, (ctx, w, h) => ctx.drawImage(imgs.roof_clay_diff!, 0, 0, w, h));
+  if (imgs.roof_clay_nor) paintCanvasTex(lib.roofs['roof-terracotta'].normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.roof_clay_nor!, 0, 0, w, h));
+
+  if (imgs.roof_slate_diff) paintCanvasTex(lib.roofs['roof-slate'].map, 768, (ctx, w, h) => ctx.drawImage(imgs.roof_slate_diff!, 0, 0, w, h));
+  if (imgs.roof_slate_nor) paintCanvasTex(lib.roofs['roof-slate'].normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.roof_slate_nor!, 0, 0, w, h));
+
+  if (imgs.concrete_diff) paintCanvasTex(lib.roofs['roof-flat'].map, 768, (ctx, w, h) => {
+    ctx.drawImage(imgs.concrete_diff!, 0, 0, w, h);
+    ctx.fillStyle = 'rgba(30, 34, 40, 0.42)';
+    ctx.fillRect(0, 0, w, h);
+  });
+  if (imgs.concrete_nor) paintCanvasTex(lib.roofs['roof-flat'].normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.concrete_nor!, 0, 0, w, h));
+
+  if (imgs.bark_diff) paintCanvasTex(lib.bark.map, 768, (ctx, w, h) => ctx.drawImage(imgs.bark_diff!, 0, 0, w, h));
+  if (imgs.bark_nor) paintCanvasTex(lib.bark.normalMap, 768, (ctx, w, h) => ctx.drawImage(imgs.bark_nor!, 0, 0, w, h));
+
+  // 2. Photographic Composite Roads & Crosswalk (real Poly Haven asphalt_02 + weathered markings)
+  if (imgs.asphalt_diff) {
+    const aImg = imgs.asphalt_diff;
+    paintCanvasTex(lib.roadPrimary.map, 768, (ctx, w, h) => paintRoadOverlay(ctx, w, h, aImg, 'primary'));
+    paintCanvasTex(lib.roadSecondary.map, 768, (ctx, w, h) => paintRoadOverlay(ctx, w, h, aImg, 'secondary'));
+    paintCanvasTex(lib.roadMinor.map, 768, (ctx, w, h) => paintRoadOverlay(ctx, w, h, aImg, 'minor'));
+    paintCanvasTex(lib.junctionAsphalt.map, 768, (ctx, w, h) => paintRoadOverlay(ctx, w, h, aImg, 'junction'));
+
+    const cwCanvas = lib.crosswalk.image as HTMLCanvasElement;
+    if (cwCanvas && cwCanvas.getContext) {
+      const cwCtx = cwCanvas.getContext('2d')!;
+      cwCtx.drawImage(aImg, 0, 0, cwCanvas.width, cwCanvas.height);
+      cwCtx.fillStyle = 'rgba(20, 24, 30, 0.25)';
+      cwCtx.fillRect(0, 0, cwCanvas.width, cwCanvas.height);
+      cwCtx.fillStyle = 'rgba(242, 245, 248, 0.90)';
+      const stripes = 8;
+      const step = cwCanvas.width / stripes;
+      for (let i = 0; i < stripes; i++) {
+        cwCtx.fillRect(i * step + 6, 10, step - 12, cwCanvas.height - 20);
+      }
+      lib.crosswalk.needsUpdate = true;
+    }
+  }
+  if (imgs.asphalt_nor) {
+    const nImg = imgs.asphalt_nor;
+    for (const set of [lib.roadPrimary, lib.roadSecondary, lib.roadMinor, lib.junctionAsphalt]) {
+      paintCanvasTex(set.normalMap, 768, (ctx, w, h) => ctx.drawImage(nImg, 0, 0, w, h));
+    }
+  }
+  if (imgs.asphalt_rough) {
+    const rImg = imgs.asphalt_rough;
+    for (const set of [lib.roadPrimary, lib.roadSecondary, lib.roadMinor, lib.junctionAsphalt]) {
+      paintCanvasTex(set.roughnessMap, 768, (ctx, w, h) => ctx.drawImage(rImg, 0, 0, w, h));
+    }
+  }
+
+  // 3. Photographic Composite 4-Story Seamless Architectural Facades (1024×1024, 256px/floor!)
+  const wallBase = (
+    id: WallStyleId,
+    photo: HTMLImageElement | undefined,
+    norPhoto: HTMLImageElement | undefined,
+    tint: string,
+    drawDetails: (ctx: CanvasRenderingContext2D, ectx: CanvasRenderingContext2D, size: number) => void,
+  ) => {
+    const wSet = lib.walls[id];
+    const emCanvas = wSet.emissiveMap.image as HTMLCanvasElement;
+    emCanvas.width = 1024;
+    emCanvas.height = 1024;
+    const ectx = emCanvas.getContext('2d')!;
+    ectx.fillStyle = '#000000';
+    ectx.fillRect(0, 0, 1024, 1024);
+
+    paintCanvasTex(wSet.map, 1024, (ctx, size) => {
+      if (photo) {
+        ctx.drawImage(photo, 0, 0, size, size);
+      }
+      ctx.fillStyle = tint;
+      ctx.fillRect(0, 0, size, size);
+      drawDetails(ctx, ectx, size);
+    });
+    wSet.emissiveMap.needsUpdate = true;
+
+    if (norPhoto) {
+      paintCanvasTex(wSet.normalMap, 768, (ctx, w, h) => ctx.drawImage(norPhoto, 0, 0, w, h));
+    }
+  };
+
+  wallBase('block-panel', imgs.concrete_diff, imgs.concrete_nor, 'rgba(218, 212, 202, 0.22)', (ctx, ectx, size) => {
+    // 4 seamless floors × 256px
+    for (let r = 0; r < 4; r++) {
+      const fy = r * 256;
+      // Horizontal floor slab seam + runoff shadow
+      ctx.fillStyle = 'rgba(42, 44, 48, 0.34)';
+      ctx.fillRect(0, fy, size, 6);
+      const sg = ctx.createLinearGradient(0, fy + 6, 0, fy + 32);
+      sg.addColorStop(0, 'rgba(38,38,38,0.18)');
+      sg.addColorStop(1, 'rgba(38,38,38,0)');
+      ctx.fillStyle = sg;
+      ctx.fillRect(0, fy + 6, size, 26);
+
+      for (let col = 0; col < 4; col++) {
+        const bx = col * 256;
+        ctx.fillStyle = 'rgba(48, 50, 54, 0.22)';
+        ctx.fillRect(bx, fy, 4, 256);
+
+        if (col === 1 || col === 2) {
+          // Recessed balcony bay with railing & parapet
+          ctx.fillStyle = 'rgba(26, 30, 36, 0.28)';
+          ctx.fillRect(bx + 24, fy + 34, 208, 128);
+          drawArchWindow(ctx, ectx, bx + 38, fy + 44, 180, 108, r * 17 + col * 9);
+          ctx.fillStyle = 'rgba(136, 142, 150, 0.90)';
+          ctx.fillRect(bx + 24, fy + 158, 208, 72);
+          ctx.fillStyle = 'rgba(255,255,255,0.22)';
+          ctx.fillRect(bx + 20, fy + 152, 216, 8);
+          ctx.fillStyle = 'rgba(46, 50, 56, 0.32)';
+          for (let rx = bx + 44; rx < bx + 220; rx += 28) ctx.fillRect(rx, fy + 164, 3, 60);
+          ctx.fillStyle = 'rgba(24, 28, 34, 0.42)';
+          ctx.fillRect(bx + 18, fy + 228, 220, 12);
+        } else {
+          drawArchWindow(ctx, ectx, bx + 54, fy + 58, 148, 128, r * 23 + col * 7);
+        }
+      }
+    }
+  });
+
+  wallBase('house-cream', imgs.plaster_diff, imgs.plaster_nor, 'rgba(232, 204, 174, 0.32)', (ctx, ectx) => {
+    for (let r = 0; r < 4; r++) {
+      const fy = r * 256;
+      for (let col = 0; col < 3; col++) {
+        const wx = col * 341 + 96;
+        drawArchWindow(ctx, ectx, wx, fy + 58, 148, 132, r * 11 + col * 5);
+      }
+    }
+  });
+
+  wallBase('house-white', imgs.plaster_diff, imgs.plaster_nor, 'rgba(240, 236, 228, 0.40)', (ctx, ectx) => {
+    for (let r = 0; r < 4; r++) {
+      const fy = r * 256;
+      for (let col = 0; col < 3; col++) {
+        const wx = col * 341 + 96;
+        drawArchWindow(ctx, ectx, wx, fy + 58, 148, 132, r * 13 + col * 7);
+      }
+    }
+  });
+
+  wallBase('historical', imgs.plaster_diff, imgs.plaster_nor, 'rgba(224, 210, 184, 0.30)', (ctx, ectx, size) => {
+    for (let r = 0; r < 4; r++) {
+      const fy = r * 256;
+      // Classical cornice belt + dentil molding
+      ctx.fillStyle = '#ece5d6';
+      ctx.fillRect(0, fy, size, 18);
+      ctx.fillStyle = 'rgba(72, 60, 48, 0.28)';
+      for (let x = 8; x < size; x += 24) ctx.fillRect(x, fy + 18, 12, 8);
+      for (let col = 0; col < 4; col++) {
+        const bx = col * 256;
+        ctx.fillStyle = 'rgba(242, 236, 224, 0.65)';
+        ctx.fillRect(bx, fy, 30, 256);
+        drawArchWindow(ctx, ectx, bx + 78, fy + 52, 102, 152, r * 19 + col * 7);
+      }
+    }
+  });
+
+  wallBase('commercial', imgs.plaster_diff, imgs.plaster_nor, 'rgba(208, 214, 222, 0.28)', (ctx, ectx, size) => {
+    for (let r = 0; r < 4; r++) {
+      const fy = r * 256;
+      ctx.fillStyle = 'rgba(54, 60, 70, 0.26)';
+      ctx.fillRect(0, fy, size, 10);
+      for (let col = 0; col < 4; col++) {
+        const bx = col * 256;
+        drawArchWindow(ctx, ectx, bx + 36, fy + 48, 184, 156, r * 15 + col * 11, true);
+      }
+    }
+  });
+
+  wallBase('civic', imgs.concrete_diff, imgs.concrete_nor, 'rgba(222, 216, 204, 0.28)', (ctx, ectx, size) => {
+    for (let r = 0; r < 4; r++) {
+      const fy = r * 256;
+      ctx.fillStyle = 'rgba(70, 68, 62, 0.28)';
+      ctx.fillRect(0, fy, size, 12);
+      for (let col = 0; col < 5; col++) {
+        const bx = col * 204;
+        drawArchWindow(ctx, ectx, bx + 44, fy + 50, 118, 150, r * 21 + col * 3);
+      }
+    }
+  });
+
+  wallBase('industrial', imgs.metal_diff, imgs.metal_nor, 'rgba(130, 140, 152, 0.14)', (ctx, ectx, size) => {
+    for (let col = 0; col < 4; col++) {
+      drawArchWindow(ctx, ectx, col * 256 + 46, 96, 164, 72, col * 17, false);
+    }
+    ctx.fillStyle = 'rgba(40, 44, 52, 0.24)';
+    ctx.fillRect(0, size - 48, size, 48);
+  });
+
+  wallBase('church-wall', imgs.plaster_diff, imgs.plaster_nor, 'rgba(244, 234, 212, 0.34)', (ctx, ectx, size) => {
+    ctx.fillStyle = '#a85238';
+    ctx.fillRect(0, 32, size, 18);
+    ctx.fillRect(0, size - 90, size, 24);
+    for (let col = 0; col < 4; col++) {
+      const wx = col * 256 + 84;
+      const wy = 240;
+      ctx.fillStyle = '#a85238';
+      ctx.beginPath();
+      ctx.arc(wx + 44, wy, 52, Math.PI, 0);
+      ctx.lineTo(wx + 96, wy + 250);
+      ctx.lineTo(wx - 8, wy + 250);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#2d4466';
+      ctx.beginPath();
+      ctx.arc(wx + 44, wy, 40, Math.PI, 0);
+      ctx.lineTo(wx + 84, wy + 236);
+      ctx.lineTo(wx + 4, wy + 236);
+      ctx.closePath();
+      ctx.fill();
+      ectx.fillStyle = '#ffbe66';
+      ectx.fillRect(wx + 14, wy, 60, 224);
+    }
+  });
 }

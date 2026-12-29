@@ -306,8 +306,8 @@ export class BuildingFactory {
       roughness: 0.72,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -5,
-      polygonOffsetUnits: -5,
+      polygonOffsetFactor: -7,
+      polygonOffsetUnits: -7,
     });
 
     this.stopLineMaterial = new THREE.MeshStandardMaterial({
@@ -501,10 +501,10 @@ export class BuildingFactory {
     tileDepth: number,
   ): THREE.MeshStandardMaterial {
     const mat = new THREE.MeshStandardMaterial({
-      color: 0xd0dac4,
+      color: 0xffffff,
       map: this.textures.ground.map,
       normalMap: this.textures.ground.normalMap,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(0.85, 0.85),
       roughness: 0.94,
       metalness: 0.0,
       polygonOffset: true,
@@ -541,24 +541,32 @@ export class BuildingFactory {
           `#include <map_fragment>
           vec3 bMask = texture2D(uBiomeMap, vBiomeUv).rgb;
           vec2 tileMeters = vBiomeUv * uTileSize;
+          // Dual-scale metric photographic leafy_grass with boosted micro-contrast & macro meadow breakup!
+          vec3 grassFine = texture2D(map, tileMeters / 3.4).rgb;
+          vec3 grassMacro = texture2D(map, tileMeters / 17.5 + vec2(0.37, 0.61)).rgb;
+          float meadowPatch = 0.86 + 0.14 * sin(tileMeters.x * 0.13 + sin(tileMeters.y * 0.09) * 1.6) * cos(tileMeters.y * 0.11);
+          float microTuft = 0.90 + 0.22 * fract(sin(dot(floor(tileMeters * 2.2), vec2(12.9898, 78.233))) * 43758.5453);
+          vec3 grassBlend = mix(grassFine, grassMacro, 0.42);
+          grassBlend = max(vec3(0.01), (grassBlend - 0.12) * 1.45 + 0.12);
+          diffuseColor.rgb = grassBlend * vec3(0.84, 1.12, 0.66) * meadowPatch * mix(1.0, microTuft, 0.32);
           float parkW = bMask.r;
           float farmW = bMask.g;
           float cobbleFull = smoothstep(0.55, 0.95, bMask.b);
           float urbanW = smoothstep(0.08, 0.34, bMask.b) * (1.0 - cobbleFull) * (1.0 - parkW) * (1.0 - farmW);
           if (farmW > 0.01) {
-            vec3 farmCol = pow(max(texture2D(uFarmlandMap, tileMeters / 16.0).rgb, vec3(0.0)), vec3(2.2));
-            diffuseColor.rgb = mix(diffuseColor.rgb, farmCol, farmW * 0.62);
+            vec3 farmCol = texture2D(uFarmlandMap, tileMeters / 12.0).rgb;
+            diffuseColor.rgb = mix(diffuseColor.rgb, farmCol, farmW * 0.72);
           }
           if (parkW > 0.01) {
-            vec3 parkCol = mix(diffuseColor.rgb, vec3(0.16, 0.32, 0.13), 0.52);
-            diffuseColor.rgb = mix(diffuseColor.rgb, parkCol, parkW);
+            vec3 parkCol = diffuseColor.rgb * vec3(0.84, 1.08, 0.76);
+            diffuseColor.rgb = mix(diffuseColor.rgb, parkCol, parkW * 0.65);
           }
           if (urbanW > 0.01) {
-            vec3 yardCol = vec3(0.32, 0.33, 0.34);
-            diffuseColor.rgb = mix(diffuseColor.rgb, yardCol, urbanW * 0.28);
+            vec3 yardCol = vec3(0.28, 0.30, 0.28);
+            diffuseColor.rgb = mix(diffuseColor.rgb, yardCol, urbanW * 0.14);
           }
           if (cobbleFull > 0.01) {
-            vec3 cobCol = pow(max(texture2D(uCobbleMap, tileMeters / 4.2).rgb, vec3(0.0)), vec3(2.2));
+            vec3 cobCol = texture2D(uCobbleMap, tileMeters / 3.8).rgb;
             diffuseColor.rgb = mix(diffuseColor.rgb, cobCol, cobbleFull);
           }
           diffuseColor.rgb *= mix(1.0, 0.44, uNight) * mix(1.0, 0.78, uWetness * (0.35 + 0.65 * cobbleFull));`,
@@ -570,7 +578,7 @@ export class BuildingFactory {
           roughnessFactor = mix(roughnessFactor, max(0.18, roughnessFactor * 0.32), cobWetMask * uWetness);`,
         );
     };
-    mat.customProgramCacheKey = () => 'worlddrive-terrain-splat-v1';
+    mat.customProgramCacheKey = () => 'worlddrive-terrain-splat-v3';
     return mat;
   }
 
@@ -718,21 +726,29 @@ export class BuildingFactory {
     barkOut: THREE.BufferGeometry[],
     foliageOut: THREE.BufferGeometry[],
   ): void {
-    const trunk = normalizeGeometry(new THREE.CylinderGeometry(0.18 * scale, 0.34 * scale, 3.4 * scale, 6), false);
+    const trunk = normalizeGeometry(new THREE.CylinderGeometry(0.16 * scale, 0.36 * scale, 3.6 * scale, 7), false);
     if (trunk) {
-      trunk.translate(x, y + 1.7 * scale, z);
+      trunk.translate(x, y + 1.8 * scale, z);
       barkOut.push(trunk);
     }
-    const cardW = 4.8 * scale;
-    const cardH = 5.0 * scale;
     const rotBase = hash2D(x, z) * Math.PI;
-    for (let i = 0; i < 3; i++) {
-      const card = normalizeGeometry(new THREE.PlaneGeometry(cardW, cardH), false);
+    // Lower lush crown (4 crossed botanical leaf cards)
+    for (let i = 0; i < 4; i++) {
+      const card = normalizeGeometry(new THREE.PlaneGeometry(5.2 * scale, 5.2 * scale), false);
       if (!card) continue;
-      card.rotateY(rotBase + (i * Math.PI) / 3);
-      card.rotateX((i - 1) * 0.14);
-      card.translate(x, y + 4.4 * scale, z);
+      card.rotateY(rotBase + (i * Math.PI) / 4);
+      card.rotateX((i % 2 === 0 ? 1 : -1) * 0.16);
+      card.translate(x, y + 4.3 * scale, z);
       foliageOut.push(card);
+    }
+    // Upper canopy fullness tier (2 crossed cards)
+    for (let i = 0; i < 2; i++) {
+      const top = normalizeGeometry(new THREE.PlaneGeometry(3.8 * scale, 3.8 * scale), false);
+      if (!top) continue;
+      top.rotateY(rotBase + 0.4 + (i * Math.PI) / 2);
+      top.rotateX((i === 0 ? 1 : -1) * 0.24);
+      top.translate(x, y + 6.1 * scale, z);
+      foliageOut.push(top);
     }
   }
 
@@ -806,16 +822,23 @@ export class BuildingFactory {
     });
     if (minimapPolysOut.length < 2200) minimapPolysOut.push({ pts: rawRing });
 
-    // Metric world-space UVs for outward walls anchored to uphill street grade (maxBaseY)
-    const pos: number[] = [], norm: number[] = [], uv: number[] = [];
-    const uvUnit =
+    // Floor-snapped metric world-space UVs so rooflines NEVER slice windows in half!
+    const pos: number[] = [], norm: number[] = [], uv: number[] = [], col: number[] = [];
+    const storyH = 3.2;
+    const uvUnitX =
       wallStyle === 'house-cream' || wallStyle === 'house-white'
-        ? 9.5
+        ? 9.6
         : wallStyle === 'glass-office'
-          ? 18.0
-          : 14.0;
-    const v0 = (foundationY - maxBaseY) / uvUnit;
-    const v1 = Math.max(v0 + 0.35, (topY - maxBaseY) / uvUnit);
+          ? 16.0
+          : 12.8;
+    const visibleH = Math.max(storyH, topY - maxBaseY);
+    const floors = Math.max(1, Math.round(visibleH / storyH));
+    const vTop = floors * 0.25;
+    const vBot = vTop - ((topY - foundationY) / visibleH) * vTop;
+    // Subtle vertical base-to-roof AO grounds buildings solidly onto sidewalks
+    const aoBot = 0.80;
+    const br = wallColor.r * aoBot, bg = wallColor.g * aoBot, bb = wallColor.b * aoBot;
+    const tr = wallColor.r, tg = wallColor.g, tb = wallColor.b;
 
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
@@ -827,7 +850,7 @@ export class BuildingFactory {
 
       const nx = -dz / edgeLen;
       const nz = dx / edgeLen;
-      const u1 = Math.max(0.25, edgeLen / uvUnit);
+      const u1 = Math.max(0.25, edgeLen / uvUnitX);
 
       pos.push(
         a[0], foundationY, a[1],
@@ -838,7 +861,15 @@ export class BuildingFactory {
         a[0], topY, a[1],
       );
       for (let k = 0; k < 6; k++) norm.push(nx, 0, nz);
-      uv.push(0, v0, u1, v0, u1, v1, 0, v0, u1, v1, 0, v1);
+      uv.push(0, vBot, u1, vBot, u1, vTop, 0, vBot, u1, vTop, 0, vTop);
+      col.push(
+        br, bg, bb,
+        br, bg, bb,
+        tr, tg, tb,
+        br, bg, bb,
+        tr, tg, tb,
+        tr, tg, tb,
+      );
     }
 
     if (pos.length >= 18) {
@@ -846,7 +877,7 @@ export class BuildingFactory {
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-      paintVertexColor(geo, wallColor);
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
       wallBuckets[wallStyle].push(geo);
     }
 
