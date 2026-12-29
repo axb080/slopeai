@@ -94,62 +94,148 @@ function trimEnd(pts: Point3[], dist: number): { cutPt: Point3; rest: Point3[] }
   return { cutPt: res.cutPt, rest: res.rest.reverse() };
 }
 
-/**
- * Smoothly blends road elevation into unified junction elevation `targetY` over `blendLen` meters
- * using cubic Hermite interpolation (zero step / zero Z-fighting entering intersections!).
- */
-function blendEndpointElevation(pts: Point3[], targetY: number, fromStart: boolean, blendLen = 8.5): void {
-  if (pts.length < 2) return;
-  let acc = 0;
-  if (fromStart) {
-    pts[0].y = targetY;
-    for (let i = 1; i < pts.length; i++) {
-      acc += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
-      if (acc >= blendLen) break;
-      const t = acc / blendLen;
-      const s = t * t * (3 - 2 * t);
-      pts[i].y = targetY + (pts[i].y - targetY) * s;
-    }
-  } else {
-    const last = pts.length - 1;
-    pts[last].y = targetY;
-    for (let i = last - 1; i >= 0; i--) {
-      acc += Math.hypot(pts[i].x - pts[i + 1].x, pts[i].z - pts[i + 1].z);
-      if (acc >= blendLen) break;
-      const t = acc / blendLen;
-      const s = t * t * (3 - 2 * t);
-      pts[i].y = targetY + (pts[i].y - targetY) * s;
+function resamplePerimeter(ptsXZ: Array<[number, number]>, maxSegLen = 3.5): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  const n = ptsXZ.length;
+  for (let i = 0; i < n; i++) {
+    const a = ptsXZ[i];
+    const b = ptsXZ[(i + 1) % n];
+    const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (dist < 0.05) continue;
+    const steps = Math.max(1, Math.ceil(dist / maxSegLen));
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps;
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
     }
   }
+  return out;
 }
 
-function buildWorldUVShapeGeometry(
-  ptsXZ: Array<[number, number]>,
-  y: number,
+/**
+ * Conformal star-triangulated intersection/sidewalk apron with 3 concentric interior rings
+ * radiating from `(centerX, centerZ)` to the resampled perimeter. Every single vertex samples
+ * the authoritative 3D terrain mesh (`sampleY`), with continuous world-space UVs `(x/uv, z/uv)`
+ * and an optional grounded outer downward curb skirt — ZERO floating corners & ZERO Earcut failures!
+ */
+function buildConformalStarPolygon(
+  centerX: number,
+  centerZ: number,
+  rawPerimeter: Array<[number, number]>,
+  sampleY: (x: number, z: number) => number,
+  yOffset: number,
   uvMeters: number,
+  skirtDepth = 0,
 ): THREE.BufferGeometry | null {
-  if (ptsXZ.length < 3) return null;
-  try {
-    const shape = new THREE.Shape(ptsXZ.map(([x, z]) => new THREE.Vector2(x, -z)));
-    const raw = new THREE.ShapeGeometry(shape);
-    raw.rotateX(-Math.PI / 2);
-    raw.translate(0, y, 0);
-    const g = raw.index ? raw.toNonIndexed() : raw;
-    g.computeVertexNormals();
-    const pos = g.attributes.position as THREE.BufferAttribute;
-    const uv = new Float32Array(pos.count * 2);
-    for (let i = 0; i < pos.count; i++) {
-      uv[i * 2] = pos.getX(i) / uvMeters;
-      uv[i * 2 + 1] = pos.getZ(i) / uvMeters;
-    }
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    for (const k of Object.keys(g.attributes)) {
-      if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
-    }
-    return g;
-  } catch {
-    return null;
+  const perimeter = resamplePerimeter(rawPerimeter, 3.5);
+  const n = perimeter.length;
+  if (n < 3) return null;
+
+  // Ensure CCW winding viewed from +Y so top faces point strictly UP (+Y)
+  let signedXZ = 0;
+  for (let i = 0; i < n; i++) {
+    const a = perimeter[i];
+    const b = perimeter[(i + 1) % n];
+    signedXZ += (a[0] - centerX) * (b[1] - centerZ) - (b[0] - centerX) * (a[1] - centerZ);
   }
+  const perim = signedXZ > 0 ? [...perimeter].reverse() : perimeter;
+
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+
+  const rings = [0.33, 0.66, 1.0];
+  const cy = sampleY(centerX, centerZ) + yOffset;
+  const cu = centerX / uvMeters;
+  const cv = centerZ / uvMeters;
+
+  const ringPt = (idx: number, r: number): [number, number, number] => {
+    const p = perim[idx];
+    const x = centerX + (p[0] - centerX) * r;
+    const z = centerZ + (p[1] - centerZ) * r;
+    return [x, sampleY(x, z) + yOffset, z];
+  };
+
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+
+    // Inner fan: center -> ring[0][i] -> ring[0][next]
+    const i0 = ringPt(i, rings[0]);
+    const i1 = ringPt(next, rings[0]);
+    pos.push(
+      centerX, cy, centerZ,
+      i0[0], i0[1], i0[2],
+      i1[0], i1[1], i1[2],
+    );
+    for (let k = 0; k < 3; k++) norm.push(0, 1, 0);
+    uv.push(cu, cv, i0[0] / uvMeters, i0[2] / uvMeters, i1[0] / uvMeters, i1[2] / uvMeters);
+
+    // Concentric quads: ring[ri] -> ring[ri+1]
+    for (let ri = 0; ri < rings.length - 1; ri++) {
+      const a0 = ringPt(i, rings[ri]);
+      const a1 = ringPt(next, rings[ri]);
+      const b0 = ringPt(i, rings[ri + 1]);
+      const b1 = ringPt(next, rings[ri + 1]);
+      pos.push(
+        a0[0], a0[1], a0[2],
+        b0[0], b0[1], b0[2],
+        b1[0], b1[1], b1[2],
+        a0[0], a0[1], a0[2],
+        b1[0], b1[1], b1[2],
+        a1[0], a1[1], a1[2],
+      );
+      for (let k = 0; k < 6; k++) norm.push(0, 1, 0);
+      uv.push(
+        a0[0] / uvMeters, a0[2] / uvMeters,
+        b0[0] / uvMeters, b0[2] / uvMeters,
+        b1[0] / uvMeters, b1[2] / uvMeters,
+        a0[0] / uvMeters, a0[2] / uvMeters,
+        b1[0] / uvMeters, b1[2] / uvMeters,
+        a1[0] / uvMeters, a1[2] / uvMeters,
+      );
+    }
+
+    // Grounded outer downward curb skirt along perimeter edge
+    if (skirtDepth > 0.01) {
+      const p0 = perim[i];
+      const p1 = perim[next];
+      const g0 = sampleY(p0[0], p0[1]);
+      const g1 = sampleY(p1[0], p1[1]);
+      const top0 = g0 + yOffset;
+      const top1 = g1 + yOffset;
+      const bot0 = g0 - skirtDepth;
+      const bot1 = g1 - skirtDepth;
+      const ex = p1[0] - p0[0];
+      const ez = p1[1] - p0[1];
+      const el = Math.hypot(ex, ez) || 1;
+      const nx = -ez / el;
+      const nz = ex / el;
+      pos.push(
+        p0[0], top0, p0[1],
+        p0[0], bot0, p0[1],
+        p1[0], top1, p1[1],
+        p1[0], top1, p1[1],
+        p0[0], bot0, p0[1],
+        p1[0], bot1, p1[1],
+      );
+      for (let k = 0; k < 6; k++) norm.push(nx, 0, nz);
+      uv.push(
+        p0[0] / uvMeters, 0,
+        p0[0] / uvMeters, skirtDepth / uvMeters,
+        p1[0] / uvMeters, 0,
+        p1[0] / uvMeters, 0,
+        p0[0] / uvMeters, skirtDepth / uvMeters,
+        p1[0] / uvMeters, skirtDepth / uvMeters,
+      );
+    }
+  }
+
+  if (pos.length < 9) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.computeVertexNormals();
+  return g;
 }
 
 /**
@@ -292,8 +378,8 @@ export function buildRoadJunctions(
       const islandR = Math.max(2.0, avgR - r.spec.width * 0.56);
       if (islandR > 2.2) {
         const iy = sampleY(cx, cz);
-        const cyl = new THREE.CylinderGeometry(islandR, islandR + 0.25, 0.34, 24);
-        cyl.translate(cx, iy + 0.14, cz);
+        const cyl = new THREE.CylinderGeometry(islandR, islandR + 0.25, 0.48, 24);
+        cyl.translate(cx, iy - 0.08, cz);
         const g = cyl.index ? cyl.toNonIndexed() : cyl;
         g.computeVertexNormals();
         roundaboutIslandGeoms.push(g);
@@ -378,23 +464,12 @@ export function buildRoadJunctions(
 
   for (const node of nodes.values()) {
     if (node.edges.length < 3) {
-      // Smoothly unify degree-2 endpoints
-      if (node.edges.length === 2) {
-        for (const e of node.edges) {
-          blendEndpointElevation(splitRoads[e.roadIdx].pts, node.y, e.atStart, 6.0);
-        }
-      }
       continue;
     }
 
     // Sort incident half-edges CCW around node
     node.edges.sort((a, b) => a.angle - b.angle);
     const k = node.edges.length;
-
-    // Unified junction elevation for ALL incoming roads (zero steps or Z-fighting!)
-    for (const e of node.edges) {
-      blendEndpointElevation(splitRoads[e.roadIdx].pts, node.y, e.atStart, 8.5);
-    }
 
     // Compute exact setback trim distance for each incident half-edge
     const setbacks: number[] = [];
@@ -503,10 +578,11 @@ export function buildRoadJunctions(
       if (road.spec.major && e.roadLen - sb > 4.0) {
         const cwX = node.x + e.dirX * (sb + 1.6);
         const cwZ = node.z + e.dirZ * (sb + 1.6);
-        crosswalkGeoms.push(buildCrosswalkDecal(cwX, node.y, cwZ, e.dirX, e.dirZ, road.spec.width, 0.215));
+        const cwY = sampleY(cwX, cwZ);
+        crosswalkGeoms.push(buildCrosswalkDecal(cwX, cwY, cwZ, e.dirX, e.dirZ, road.spec.width, 0.072, sampleY));
         crosswalks.push({
           x: cwX,
-          y: node.y + 0.21,
+          y: cwY + 0.07,
           z: cwZ,
           dirX: rx,
           dirZ: rz,
@@ -515,16 +591,17 @@ export function buildRoadJunctions(
         });
         const slX = node.x + e.dirX * (sb + 3.5);
         const slZ = node.z + e.dirZ * (sb + 3.5);
-        stopLineGeoms.push(buildStopLineDecal(slX, node.y, slZ, e.dirX, e.dirZ, road.spec.width, 0.215));
+        const slY = sampleY(slX, slZ);
+        stopLineGeoms.push(buildStopLineDecal(slX, slY, slZ, e.dirX, e.dirZ, road.spec.width, 0.072, sampleY));
       }
     }
 
-    // Coplanar filleted intersection asphalt apron (+0.19m) with world-space UVs (x/4, z/4)
-    const apronGeo = buildWorldUVShapeGeometry(apronPts, node.y + 0.19, 4.0);
+    // Terrain-conformed star-triangulated intersection asphalt apron (+0.055m) with world-space UVs (x/4, z/4)
+    const apronGeo = buildConformalStarPolygon(node.x, node.z, apronPts, sampleY, 0.055, 4.0, 0);
     if (apronGeo) junctionApronGeoms.push(apronGeo);
 
-    // Rounded sidewalk apron flush with flanking sidewalks (+0.14m — eliminates 5.5cm seam!)
-    const swApronGeo = buildWorldUVShapeGeometry(outerPts, node.y + 0.14, 3.0);
+    // Terrain-conformed rounded sidewalk apron flush with flanking sidewalks (+0.11m + grounded -0.22m skirt!)
+    const swApronGeo = buildConformalStarPolygon(node.x, node.z, outerPts, sampleY, 0.11, 3.0, 0.22);
     if (swApronGeo) junctionSidewalkGeoms.push(swApronGeo);
   }
 

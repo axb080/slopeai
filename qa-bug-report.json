@@ -289,9 +289,31 @@
       "expected": "Plaques float cleanly above rooftops and scale comfortably up close.",
       "rootCause": "Fixed Overpass height and un-clamped close-range Sprite scale.",
       "files": ["src/world/BuildingLabelManager.ts", "src/world/ChunkManager.ts"],
-      "fixSummary": "Raised Overpass label heights (12.0m civic/building/station/landmark, 16.5m church, 9.2m shop), reduced base scale to 8.2x2.05, and clamped closeFactor (< 34m).",
+      "fixSummary": "Raised Overpass label heights (12.0m civic/building/station/landmark, 16.5m church, 9.2m shop), reduced base scale to 8.2x2.05, clamped closeFactor (< 34m), and snapped plaques to exact loaded terrain + matching rooftop maxY.",
       "status": "fixed_pending_verification",
       "verifyPass1": "user_took_over_browser_before_final_capture",
+      "verifyPass2": "pending_user_browser"
+    },
+    {
+      "id": "BUG-18",
+      "severity": "high",
+      "category": "architecture",
+      "location": "Global 3D terrain / road / sidewalk / building height conformity",
+      "reproSteps": "Spawn and drive on sloped streets in Bucharest Piața Universității and Fetești-Gară.",
+      "observed": "Roads, flat junctions, landuse sheets, and buildings used mismatched height calculations causing floating edges, road clipping into hills, buried cars, and diagonal party-wall Z-fighting.",
+      "expected": "Single authoritative 3D terrain surface with all biomes baked onto terrain and all roads/sidewalks/junctions/buildings conformed tightly to it.",
+      "rootCause": "Independent DEM sampling, flat unsubdivided ShapeGeometry junctions/landuse, raw noisy urban DSM spikes, and coplanar building wall edges.",
+      "files": [
+        "src/world/TerrainSystem.ts",
+        "src/world/BuildingFactory.ts",
+        "src/world/RoadBuilder.ts",
+        "src/world/RoadJunctionBuilder.ts",
+        "src/world/BridgeBuilder.ts",
+        "src/world/ChunkManager.ts"
+      ],
+      "fixSummary": "Upgraded to 128x128 smoothed DEM terrain with border-preserving box blur and road-corridor grading, exact barycentric sampleTerrainTriangleY, 512x512 terrain biome splat shader, 3-vertex cross-section road ribbons, vertical curb risers + grounded outer skirts, conformal star-triangulated junctions, aligned bridge decks (+0.055m/+0.11m), buried building foundations (-2.2m), jittered per-building wall inset (0.06-0.20m), and smarter isBridge filtering.",
+      "status": "fixed_pending_verification",
+      "verifyPass1": "user_took_over_browser_at_borcea_step",
       "verifyPass2": "pending_user_browser"
     }
   ],

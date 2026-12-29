@@ -46,11 +46,18 @@ import {
   type TrafficRoadSegment,
 } from './RoadJunctionBuilder';
 import {
-  applyTerrainElevation,
+  applyHeightGridToTerrain,
+  bakeBiomeMaskTexture,
   carveRoadbedsAndRiverbeds,
   createTerrainMesh,
+  extractTerrainHeightGrid,
+  gradeRoadCorridors,
   sampleElevationBilinear,
+  sampleTerrainTriangleY,
+  smoothDemTile,
+  type BiomeMaskPoly,
   type RoadCarveSegment,
+  type RoadGradeSegment,
 } from './TerrainSystem';
 import { WaterSystem, type WaterPolygon } from './WaterSystem';
 import type { BreakableProps, SignPlacement } from './BreakableProps';
@@ -58,6 +65,7 @@ import {
   fetchOverpassAreaDetails,
   getDemTileUrl,
   resolveVectorTileUrl,
+  type OsmNamedPlace,
 } from '../services/OsmFreeApis';
 
 const TILE_Z = 14;
@@ -176,11 +184,16 @@ interface CityTile {
   latS: number;
   width: number;
   depth: number;
+  centerX: number;
+  centerZ: number;
   group: THREE.Group;
   groundMesh: THREE.Mesh;
   extraMeshes: THREE.Mesh[];
   instancedMeshes: THREE.InstancedMesh[];
   elevData: Float32Array | null;
+  preCarveHeights: Float32Array | null;
+  biomeMap: THREE.CanvasTexture | null;
+  solidPolys: SolidPolygon[];
   mvtLoaded: boolean;
   disposed: boolean;
   shiftX: number;
@@ -254,6 +267,8 @@ export class ChunkManager {
 
   private baseGroundElev = 0;
   private hasBaseElev = false;
+  private centerElevPromise: Promise<Float32Array | null> | null = null;
+  private pendingOverpassPlaces: OsmNamedPlace[] = [];
   private activeDownloads = 0;
   private streamTimer = 0;
   private sessionToken = 0;
@@ -366,8 +381,24 @@ export class ChunkManager {
     this.originAlt = alt;
     this.hasBaseElev = false;
     this.baseGroundElev = 0;
+    this.pendingOverpassPlaces = [];
     this.currentFocus.set(0, 0, 0);
     this.safetyFloor.position.set(0, -12.0, 0);
+
+    // Anchor baseGroundElev strictly to the spawn center tile before streaming child tiles
+    const cx = Math.floor(lonToTileX(lon, TILE_Z));
+    const cy = Math.floor(latToTileY(lat, TILE_Z));
+    const loadToken = this.sessionToken;
+    this.centerElevPromise = this.fetchElevationTile(cx, cy).then((elev) => {
+      if (this.sessionToken === loadToken && elev && !this.hasBaseElev) {
+        const u = lonToTileX(this.originLon, TILE_Z) - cx;
+        const v = latToTileY(this.originLat, TILE_Z) - cy;
+        this.baseGroundElev = sampleElevationBilinear(elev, 0, u, v);
+        this.originAlt = this.baseGroundElev;
+        this.hasBaseElev = true;
+      }
+      return elev;
+    });
 
     void this.resolvePbfTemplate().then(() => this.streamAround(this.currentFocus));
     this.streamAround(this.currentFocus);
@@ -381,24 +412,13 @@ export class ChunkManager {
         for (const bs of details.busStops.slice(0, 24)) {
           const [lx, lz] = this.latLonToLocalXZ(bs.lat, bs.lon);
           if (this.water.getWaterInfoAt(lx, 0, lz).inWater) continue;
-          signs.push({ x: lx, y: 0.1, z: lz, yaw: 0, kind: 'bus' });
+          signs.push({ x: lx, y: this.sampleLoadedTerrainY(lx, lz) + 0.05, z: lz, yaw: 0, kind: 'bus' });
         }
         if (signs.length > 0) this.breakableProps.registerTileSigns('overpass_bus_stops', signs);
       }
-      if (this.labelManager && details.namedPlaces.length > 0) {
-        const labels: BuildingLabelEntry[] = [];
-        for (const np of details.namedPlaces) {
-          const [lx, lz] = this.latLonToLocalXZ(np.lat, np.lon);
-          if (this.water.getWaterInfoAt(lx, 0, lz).inWater) continue;
-          const h =
-            np.category === 'church'
-              ? 16.5
-              : np.category === 'shop'
-                ? 9.2
-                : 12.0;
-          labels.push({ x: lx, y: h, z: lz, name: np.name, category: np.category });
-        }
-        if (labels.length > 0) this.labelManager.registerOverpassLabels(labels);
+      if (details.namedPlaces.length > 0) {
+        this.pendingOverpassPlaces = details.namedPlaces;
+        this.syncOverpassLabels();
       }
     });
   }
@@ -456,6 +476,50 @@ export class ChunkManager {
     return geo;
   }
 
+  private sampleLoadedTerrainY(wx: number, wz: number): number {
+    for (const t of this.tiles.values()) {
+      if (!t.preCarveHeights) continue;
+      const cx = t.centerX + t.shiftX;
+      const cz = t.centerZ + t.shiftZ;
+      if (
+        wx >= cx - t.width * 0.5 &&
+        wx <= cx + t.width * 0.5 &&
+        wz >= cz - t.depth * 0.5 &&
+        wz <= cz + t.depth * 0.5
+      ) {
+        return sampleTerrainTriangleY(t.preCarveHeights, t.width, t.depth, cx, cz, wx, wz);
+      }
+    }
+    return 0;
+  }
+
+  private syncOverpassLabels(): void {
+    if (!this.labelManager || this.pendingOverpassPlaces.length === 0) return;
+    const labels: BuildingLabelEntry[] = [];
+    for (const np of this.pendingOverpassPlaces) {
+      const [lx, lz] = this.latLonToLocalXZ(np.lat, np.lon);
+      if (this.water.getWaterInfoAt(lx, 0, lz).inWater) continue;
+      const groundY = this.sampleLoadedTerrainY(lx, lz);
+      let topY = groundY + (np.category === 'church' ? 16.5 : np.category === 'shop' ? 9.2 : 10.5);
+      let matchedRoof = false;
+      for (const t of this.tiles.values()) {
+        for (let i = 0; i < t.solidPolys.length; i++) {
+          const p = t.solidPolys[i];
+          const qx = lx - t.shiftX;
+          const qz = lz - t.shiftZ;
+          if (qx >= p.minX - 8 && qx <= p.maxX + 8 && qz >= p.minZ - 8 && qz <= p.maxZ + 8) {
+            if (!matchedRoof || p.maxY > topY - 1.8) {
+              topY = p.maxY + 1.8;
+              matchedRoof = true;
+            }
+          }
+        }
+      }
+      labels.push({ x: lx, y: topY, z: lz, name: np.name, category: np.category });
+    }
+    if (labels.length > 0) this.labelManager.registerOverpassLabels(labels);
+  }
+
   public findNearestDryRoad(targetX: number, targetZ: number): RoadSpawnPoint | null {
     let bestScore = Infinity;
     let best: RoadSpawnPoint | null = null;
@@ -471,12 +535,13 @@ export class ChunkManager {
           if (lenSq < 12) continue;
           const t = Math.max(0, Math.min(1, ((targetX - ax) * abx + (targetZ - az) * abz) / lenSq));
           const px = ax + abx * t, pz = az + abz * t;
-          if (this.water.getWaterInfoAt(px, 0.25, pz).inWater) continue;
+          const py = this.sampleLoadedTerrainY(px, pz) + 0.06;
+          if (this.water.getWaterInfoAt(px, py, pz).inWater) continue;
           const dist = Math.hypot(px - targetX, pz - targetZ);
           const score = dist + (road.major ? 0 : 12) + (road.bridge ? 36 : 0);
           if (score < bestScore) {
             bestScore = score;
-            best = { x: px, y: 0.25, z: pz, yaw: Math.atan2(-abx, -abz), streetName: road.name };
+            best = { x: px, y: py, z: pz, yaw: Math.atan2(-abx, -abz), streetName: road.name };
           }
         }
       }
@@ -631,8 +696,9 @@ export class ChunkManager {
     group.add(groundMesh);
 
     const tile: CityTile = {
-      key, tx, ty, lonW, lonE, latN, latS, width, depth, group, groundMesh,
-      extraMeshes: [], instancedMeshes: [], elevData: null, mvtLoaded: false, disposed: false,
+      key, tx, ty, lonW, lonE, latN, latS, width, depth, centerX, centerZ, group, groundMesh,
+      extraMeshes: [], instancedMeshes: [], elevData: null, preCarveHeights: null, biomeMap: null,
+      solidPolys: [], mvtLoaded: false, disposed: false,
       shiftX: 0, shiftZ: 0, roadLines: [], bridgePaths: [], trafficSegments: [], crosswalks: [],
       sidewalkPaths: [], streetLabels: [], buildingPolys: [], waterPolys: [],
     };
@@ -641,8 +707,13 @@ export class ChunkManager {
 
     const token = this.sessionToken;
     this.activeDownloads++;
-    Promise.all([this.fetchElevationTile(tx, ty), this.fetchMvtBuffer(tx, ty), this.assets.preloadAll()])
-      .then(([elevData, pbfBuf]) => {
+    Promise.all([
+      this.centerElevPromise ?? Promise.resolve(null),
+      this.fetchElevationTile(tx, ty),
+      this.fetchMvtBuffer(tx, ty),
+      this.assets.preloadAll(),
+    ])
+      .then(([, elevData, pbfBuf]) => {
         if (tile.disposed || this.sessionToken !== token) return;
         if (elevData) {
           tile.elevData = elevData;
@@ -653,9 +724,13 @@ export class ChunkManager {
             this.originAlt = this.baseGroundElev;
             this.hasBaseElev = true;
           }
-          applyTerrainElevation(groundMesh, elevData, this.baseGroundElev);
         }
-        if (pbfBuf) this.buildVectorLayers(tile, pbfBuf);
+        if (pbfBuf) {
+          this.buildVectorLayers(tile, pbfBuf);
+        } else if (elevData) {
+          tile.preCarveHeights = extractTerrainHeightGrid(elevData, this.baseGroundElev);
+          applyHeightGridToTerrain(groundMesh, tile.preCarveHeights);
+        }
       })
       .finally(() => {
         this.activeDownloads = Math.max(0, this.activeDownloads - 1);
@@ -677,13 +752,14 @@ export class ChunkManager {
           if (!ctx) { resolve(null); return; }
           ctx.drawImage(img, 0, 0, 256, 256);
           const pixels = ctx.getImageData(0, 0, 256, 256).data;
-          const heights = new Float32Array(256 * 256);
+          const rawHeights = new Float32Array(256 * 256);
           for (let i = 0; i < 256 * 256; i++) {
             const p = i * 4;
-            heights[i] = pixels[p] * 256 + pixels[p + 1] + pixels[p + 2] / 256 - 32768;
+            rawHeights[i] = pixels[p] * 256 + pixels[p + 1] + pixels[p + 2] / 256 - 32768;
           }
-          this.elevationCache.set(key, heights);
-          resolve(heights);
+          const smoothed = smoothDemTile(rawHeights);
+          this.elevationCache.set(key, smoothed);
+          resolve(smoothed);
         } catch { resolve(null); }
       };
       img.onerror = () => resolve(null);
@@ -707,6 +783,9 @@ export class ChunkManager {
   }
 
   private samplePreCarveElevXZ(tile: CityTile, lx: number, lz: number): number {
+    if (tile.preCarveHeights) {
+      return sampleTerrainTriangleY(tile.preCarveHeights, tile.width, tile.depth, tile.centerX, tile.centerZ, lx, lz);
+    }
     if (!tile.elevData || !this.hasBaseElev) return 0;
     const lon = this.originLon + lx / this.getMetersPerDegLon();
     const lat = this.originLat - lz / METERS_PER_DEG_LAT;
@@ -754,11 +833,8 @@ export class ChunkManager {
   private buildVectorLayers(tile: CityTile, pbfBuf: ArrayBuffer): void {
     const vt = new VectorTile(new Pbf(pbfBuf));
 
-    const parkGeoms: THREE.BufferGeometry[] = [];
-    const farmlandGeoms: THREE.BufferGeometry[] = [];
-    const cobbleGeoms: THREE.BufferGeometry[] = [];
-    const pavedYardGeoms: THREE.BufferGeometry[] = [];
     const waterGeoms: THREE.BufferGeometry[] = [];
+    const cobbleRoadGeoms: THREE.BufferGeometry[] = [];
     const sidewalkGeoms: THREE.BufferGeometry[] = [];
     const gravelRoadGeoms: THREE.BufferGeometry[] = [];
     const roadGeomsByTier: Record<RoadTier, THREE.BufferGeometry[]> = { primary: [], secondary: [], minor: [] };
@@ -791,9 +867,11 @@ export class ChunkManager {
     const parkedCarPlacements: InstancePlacement[] = [];
     const benchPlacements: InstancePlacement[] = [];
     const glbTreePlacements: InstancePlacement[] = [];
-    const sampleY = (x: number, z: number) => this.samplePreCarveElevXZ(tile, x, z);
 
-    // 1. Landuse & Ground Biome PBR Layers (park, farmland, cobblestone, paved yards — ZERO satellite!)
+    // 1. Collect OSM Landuse/Park/Farmland/Plaza Biome Mask -> BAKE DIRECTLY ONTO 3D TERRAIN!
+    // ZERO floating landuse/park/plaza ShapeGeometry sheets anywhere!
+    const biomeMaskPolys: BiomeMaskPoly[] = [];
+    const pendingParkScatters: Array<{ ring: Array<{ x: number; y: number }>; extent: number; maxTrees: number }> = [];
     for (const layerName of ['park', 'landcover', 'landuse']) {
       const layer = vt.layers[layerName];
       if (!layer) continue;
@@ -804,37 +882,101 @@ export class ChunkManager {
         const surface = String(f.properties.surface ?? '');
         const biome = resolveLandBiome(layerName, cls, surface);
         if (!biome) continue;
-        // Skip wide unsubdivided city-block pavedYard polygons: on sloped terrain (e.g. Piața
-        // Universității) flat ShapeGeometry spans bridge across carved roads and bury the car!
-        if (biome === 'pavedYard') continue;
 
+        const maskKind: BiomeMaskPoly['kind'] =
+          biome === 'pavedYard' ? 'urban' : biome;
         for (const rings of classifyRings(f.loadGeometry())) {
-          if (biome === 'cobblestone') {
-            const outer = rings[0];
-            if (!outer || outer.length < 4) continue;
-            let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-            for (let k = 0; k < outer.length - 1; k++) {
-              const [lx, lz] = this.mvtToLocalXZ(tile, outer[k].x, outer[k].y, f.extent);
-              if (lx < minX) minX = lx; if (lx > maxX) maxX = lx;
-              if (lz < minZ) minZ = lz; if (lz > maxZ) maxZ = lz;
-            }
-            if (Math.max(maxX - minX, maxZ - minZ) > 55) continue;
+          biomeMaskPolys.push({ kind: maskKind, rings, extent: f.extent });
+          if (biome === 'park' && (layerName === 'park' || cls === 'wood' || cls === 'forest') && rings[0]) {
+            pendingParkScatters.push({ ring: rings[0], extent: f.extent, maxTrees: cls === 'wood' ? 10 : 6 });
           }
-          const yOff = biome === 'cobblestone' ? -0.32 : -0.18;
-          const g = this.buildFlatPolygon(tile, rings, f.extent, yOff, undefined, biome === 'cobblestone' ? 3.5 : 10);
-          if (!g) continue;
-          if (biome === 'park') {
-            parkGeoms.push(g);
-            if (layerName === 'park' || cls === 'wood' || cls === 'forest') {
-              this.scatterParkProps(tile, rings[0], f.extent, barkGeoms, foliageGeoms, glbTreePlacements, benchPlacements, propCyls, propOBBs, cls === 'wood' ? 10 : 6);
-            }
-          } else if (biome === 'farmland') farmlandGeoms.push(g);
-          else pavedYardGeoms.push(g);
         }
       }
     }
 
-    // 2. Translucent Dual-Normal Water (sunken below riverbank via minElev - 0.55!)
+    tile.biomeMap = bakeBiomeMaskTexture(biomeMaskPolys, 512);
+    tile.groundMesh.material = this.factory.createTerrainTileMaterial(tile.biomeMap, tile.width, tile.depth);
+
+    // 2. Parse 2D Transportation Layer FIRST so terrain road corridors can be graded smoothly!
+    const rawBridges: BridgeInputSegment[] = [];
+    const junctionInputRoads: JunctionInputRoad[] = [];
+    const rawGroundRails: Point3[][] = [];
+    const rawGroundRefs: GroundRoadRef[] = [];
+    const rawGradeSegs: RoadGradeSegment[] = [];
+
+    const rawHeights = extractTerrainHeightGrid(tile.elevData, this.baseGroundElev);
+    const sampleRawY = (x: number, z: number) =>
+      sampleTerrainTriangleY(rawHeights, tile.width, tile.depth, tile.centerX, tile.centerZ, x, z);
+
+    const transLayer = vt.layers.transportation;
+    if (transLayer) {
+      for (let i = 0; i < transLayer.length; i++) {
+        const f = transLayer.feature(i);
+        if (f.type !== 2) continue;
+        const cls = String(f.properties.class ?? '');
+        const subclass = String(f.properties.subclass ?? '');
+        const surface = String(f.properties.surface ?? '');
+        const brunnel = String(f.properties.brunnel ?? '');
+        const layerNum = Number(f.properties.layer ?? 0);
+        const oneway = f.properties.oneway === 1 || f.properties.oneway === '1' || f.properties.oneway === true;
+        const isRoundabout = String(f.properties.junction ?? '') === 'roundabout';
+        const isBridge = brunnel === 'bridge' || (layerNum >= 1 && cls !== 'service' && cls !== 'track');
+
+        if (cls === 'rail') {
+          for (const line of f.loadGeometry()) {
+            if (line.length < 2) continue;
+            const pts3 = line.map((pt) => {
+              const [lx, lz] = this.mvtToLocalXZ(tile, pt.x, pt.y, f.extent);
+              return { x: lx, y: sampleRawY(lx, lz), z: lz };
+            });
+            if (isBridge) rawBridges.push({ pts: pts3, width: 6.2, isRail: true, cls, layer: layerNum, tier: 'minor' });
+            else { rawGroundRails.push(pts3); rawGroundRefs.push({ pts: pts3, cls, isRail: true }); }
+          }
+          continue;
+        }
+
+        const spec = getRoadStyleSpec(cls);
+        if (!spec) continue;
+        const surfKind = isCobbleSurface(surface, subclass) ? 'cobblestone' : isUnpavedSurface(surface, cls) ? 'gravel' : 'asphalt';
+
+        for (const line of f.loadGeometry()) {
+          if (line.length < 2) continue;
+          const pts3 = line.map((pt) => {
+            const [lx, lz] = this.mvtToLocalXZ(tile, pt.x, pt.y, f.extent);
+            return { x: lx, y: sampleRawY(lx, lz), z: lz };
+          });
+          if (isBridge) {
+            rawBridges.push({ pts: pts3, width: spec.width + 2.2, isRail: false, cls, layer: layerNum, tier: spec.tier });
+          } else {
+            junctionInputRoads.push({ pts: pts3, cls, spec, surface: surfKind, oneway, isRoundabout });
+            rawGroundRefs.push({ pts: pts3, cls, isRail: false });
+            for (let k = 0; k < pts3.length - 1; k++) {
+              rawGradeSegs.push({
+                ax: pts3[k].x, az: pts3[k].z, ay: pts3[k].y,
+                bx: pts3[k + 1].x, bz: pts3[k + 1].z, by: pts3[k + 1].y,
+                halfWidth: spec.width * 0.5 + spec.sidewalkPad,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Grade road corridors into the authoritative 128×128 3D terrain mesh!
+    gradeRoadCorridors(rawHeights, rawGradeSegs, tile.width, tile.depth, tile.centerX, tile.centerZ);
+    tile.preCarveHeights = rawHeights;
+    applyHeightGridToTerrain(tile.groundMesh, rawHeights);
+
+    // Single authoritative terrain height sampler matching PlaneGeometry triangles 1:1!
+    const sampleY = (x: number, z: number) =>
+      sampleTerrainTriangleY(tile.preCarveHeights!, tile.width, tile.depth, tile.centerX, tile.centerZ, x, z);
+
+    // Sync ALL road, rail, and bridge vertices to the final graded 3D terrain surface!
+    for (const r of junctionInputRoads) for (const p of r.pts) p.y = sampleY(p.x, p.z);
+    for (const rail of rawGroundRails) for (const p of rail) p.y = sampleY(p.x, p.z);
+    for (const br of rawBridges) for (const p of br.pts) p.y = sampleY(p.x, p.z);
+
+    // 4. Translucent Dual-Normal Water (sunken below riverbank on authoritative sampleY!)
     const waterLayer = vt.layers.water;
     if (waterLayer) {
       for (let i = 0; i < waterLayer.length; i++) {
@@ -849,7 +991,7 @@ export class ChunkManager {
           for (let k = 0; k < outer.length - 1; k++) {
             const [lx, lz] = this.mvtToLocalXZ(tile, outer[k].x, outer[k].y, f.extent);
             ptsXZ.push([lx, lz]);
-            const e = sampleElevationBilinear(tile.elevData, this.baseGroundElev, outer[k].x / f.extent, outer[k].y / f.extent);
+            const e = sampleY(lx, lz);
             if (e < minElev) minElev = e;
             if (lx < minX) minX = lx; if (lx > maxX) maxX = lx;
             if (lz < minZ) minZ = lz; if (lz > maxZ) maxZ = lz;
@@ -866,7 +1008,7 @@ export class ChunkManager {
     }
     this.water.registerWaterGroup(tile.key, waterVolumes);
 
-    // 3. Street Names
+    // 5. Street Names
     const nameLayer = vt.layers.transportation_name;
     if (nameLayer) {
       for (let i = 0; i < nameLayer.length; i++) {
@@ -884,7 +1026,7 @@ export class ChunkManager {
       }
     }
 
-    // 4. Orthodox Churches + Raw Named POIs (mounted above rooftops after buildings build!)
+    // 6. Orthodox Churches + Raw Named POIs (grounded deep into hillsides!)
     const churchPositions: Array<[number, number]> = [];
     const rawTileLabels: Array<{ x: number; z: number; name: string; category: string }> = [];
     const poiLayer = vt.layers.poi;
@@ -900,8 +1042,14 @@ export class ChunkManager {
 
         const isChurch = cls === 'place_of_worship' || sub.includes('church') || sub.includes('cathedral');
         if (isChurch && churchPositions.length < 5 && !churchPositions.some(([cx, cz]) => Math.hypot(lx - cx, lz - cz) < 110)) {
+          const minCornerY = Math.min(
+            sampleY(lx - 6, lz - 6),
+            sampleY(lx + 6, lz - 6),
+            sampleY(lx - 6, lz + 6),
+            sampleY(lx + 6, lz + 6),
+          );
           this.factory.appendOrthodoxChurchGeoms(
-            lx, sampleY(lx, lz) - 0.15, lz, hash2D(lx, lz) * Math.PI * 2, hash2D(lz, lx) > 0.42,
+            lx, minCornerY - 1.5, lz, hash2D(lx, lz) * Math.PI * 2, hash2D(lz, lx) > 0.42,
             wallBuckets['church-wall'], goldDomeGeoms, copperDomeGeoms,
           );
           churchPositions.push([lx, lz]);
@@ -922,79 +1070,24 @@ export class ChunkManager {
       }
     }
 
-    // 5. Separate Ground Roads vs Bridges
-    const rawBridges: BridgeInputSegment[] = [];
-    const junctionInputRoads: JunctionInputRoad[] = [];
-    const rawGroundRails: Point3[][] = [];
-    const rawGroundRefs: GroundRoadRef[] = [];
-
-    const transLayer = vt.layers.transportation;
-    if (transLayer) {
-      for (let i = 0; i < transLayer.length; i++) {
-        const f = transLayer.feature(i);
-        if (f.type !== 2) continue;
-        const cls = String(f.properties.class ?? '');
-        const subclass = String(f.properties.subclass ?? '');
-        const surface = String(f.properties.surface ?? '');
-        const brunnel = String(f.properties.brunnel ?? '');
-        const layerNum = Number(f.properties.layer ?? 0);
-        const oneway = f.properties.oneway === 1 || f.properties.oneway === '1' || f.properties.oneway === true;
-        const isRoundabout = String(f.properties.junction ?? '') === 'roundabout';
-        const isBridge = brunnel === 'bridge' || layerNum >= 1;
-
-        if (cls === 'rail') {
-          for (const line of f.loadGeometry()) {
-            if (line.length < 2) continue;
-            const pts3 = line.map((pt) => {
-              const [lx, lz] = this.mvtToLocalXZ(tile, pt.x, pt.y, f.extent);
-              return { x: lx, y: sampleY(lx, lz), z: lz };
-            });
-            if (isBridge) rawBridges.push({ pts: pts3, width: 6.2, isRail: true, cls, layer: layerNum, tier: 'minor' });
-            else { rawGroundRails.push(pts3); rawGroundRefs.push({ pts: pts3, cls, isRail: true }); }
-          }
-          continue;
-        }
-
-        const spec = getRoadStyleSpec(cls);
-        if (!spec) continue;
-        const surfKind = isCobbleSurface(surface, subclass) ? 'cobblestone' : isUnpavedSurface(surface, cls) ? 'gravel' : 'asphalt';
-
-        for (const line of f.loadGeometry()) {
-          if (line.length < 2) continue;
-          const pts3 = line.map((pt) => {
-            const [lx, lz] = this.mvtToLocalXZ(tile, pt.x, pt.y, f.extent);
-            return { x: lx, y: sampleY(lx, lz), z: lz };
-          });
-          if (isBridge) {
-            rawBridges.push({ pts: pts3, width: spec.width + 2.2, isRail: false, cls, layer: layerNum, tier: spec.tier });
-          } else {
-            junctionInputRoads.push({ pts: pts3, cls, spec, surface: surfKind, oneway, isRoundabout });
-            rawGroundRefs.push({ pts: pts3, cls, isRail: false });
-          }
-        }
-      }
-    }
-
-    // Stitch Bridges with upstream/downstream approaches BEFORE solving ground junctions!
+    // 7. Stitch Bridges & Solve Terrain-Conformed Seamless Road Junctions!
     const stitchedBridges = stitchBridgesWithApproaches(rawBridges, rawGroundRefs);
-
-    // Solve true Graph-Based Seamless Road Junctions (unified elevation + setback trimming + Bezier fillets!)
     const jRes = buildRoadJunctions(junctionInputRoads, sampleY);
     tile.trafficSegments = jRes.trafficSegments;
     tile.crosswalks = jRes.crosswalks;
     tile.sidewalkPaths = jRes.sidewalkPaths;
 
-    // Emit Ground Railways
+    // Emit Ground Railways conformed to 3D terrain
     for (const rPts of rawGroundRails) {
-      const resampled = resampleRoadCurve(rPts, 4.0, sampleY, 10.0);
-      const ballast = buildRoadRibbonWithSkirts(resampled, 4.8, 0.08, 0.1, 0.35);
+      const resampled = resampleRoadCurve(rPts, 3.0, sampleY, 6.0);
+      const ballast = buildRoadRibbonWithSkirts(resampled, 4.8, 0.04, 0.1, 0.22, sampleY);
       if (ballast) railBallastGeoms.push(ballast);
-      this.buildRailTracks(resampled, 0.2, railSteelGeoms, railBallastGeoms);
+      this.buildRailTracks(resampled, 0.14, railSteelGeoms, railBallastGeoms);
     }
 
-    // Emit Trimmed Roads + Flanking Sidewalks (ZERO overlap inside junctions!)
+    // Emit Trimmed Terrain-Conformed Roads (3-vertex cross-section!) + Flanking Sidewalks
     for (const r of jRes.trimmedRoads) {
-      const resampled = resampleRoadCurve(r.pts, 2.8, sampleY, 8.0);
+      const resampled = resampleRoadCurve(r.pts, 2.4, sampleY, 4.5);
       for (let k = 0; k < resampled.length - 1; k++) {
         roadCarveSegs.push({
           ax: resampled[k].x,
@@ -1014,21 +1107,26 @@ export class ChunkManager {
         name: '',
       });
 
-      const roadGeo = buildRoadRibbonWithSkirts(resampled, r.spec.width, r.spec.yOffset, 0.085, 0.38);
+      const roadGeo = buildRoadRibbonWithSkirts(resampled, r.spec.width, r.spec.yOffset, 0.085, 0.18, sampleY);
       if (roadGeo) {
         if (r.surface === 'gravel') gravelRoadGeoms.push(roadGeo);
-        else if (r.surface === 'cobblestone') cobbleGeoms.push(roadGeo);
+        else if (r.surface === 'cobblestone') cobbleRoadGeoms.push(roadGeo);
         else roadGeomsByTier[r.spec.tier].push(roadGeo);
       }
 
       if (r.spec.sidewalkPad >= 1.2) {
-        const flanks = buildFlankingSidewalks(resampled, r.spec.width, r.spec.sidewalkPad, 0.14, 0.4);
+        const flanks = buildFlankingSidewalks(resampled, r.spec.width, r.spec.sidewalkPad, 0.11, 0.22, sampleY);
         sidewalkGeoms.push(...flanks);
       }
 
       if (r.cls !== 'motorway' && r.cls !== 'trunk' && r.cls !== 'service' && r.cls !== 'track') {
-        this.placeParkedCars(resampled, r.spec.width * 0.5 - 1.0, r.spec.major ? 46 : 62, parkedCarPlacements);
+        this.placeParkedCars(resampled, r.spec.width * 0.5 - 1.0, r.spec.major ? 46 : 62, parkedCarPlacements, sampleY);
       }
+    }
+
+    // Emit Park Trees & Benches on final graded terrain
+    for (const ps of pendingParkScatters) {
+      this.scatterParkProps(tile, ps.ring, ps.extent, barkGeoms, foliageGeoms, glbTreePlacements, benchPlacements, propCyls, propOBBs, ps.maxTrees, sampleY);
     }
 
     // Emit Engineered Curved 3D Bridges & Overpasses
@@ -1083,10 +1181,11 @@ export class ChunkManager {
       }
     }
 
-    // 6. Real OSM 3D Buildings (curated PBR palettes!)
+    // 6. Real OSM 3D Buildings (deduped overlapping footprints, grounded on exact min/max terrain corners!)
     const buildingLayer = vt.layers.building;
     const isDenseUrban = Boolean(buildingLayer && buildingLayer.length > 60);
     let realBuildingCount = 0;
+    const seenFootprints: Array<{ cx: number; cz: number; area: number }> = [];
     if (buildingLayer) {
       for (let i = 0; i < buildingLayer.length; i++) {
         const f = buildingLayer.feature(i);
@@ -1098,16 +1197,41 @@ export class ChunkManager {
           const outer = rings[0];
           if (!outer || outer.length < 4) continue;
           const ptsXZ: Array<[number, number]> = [];
-          let sumMx = 0, sumMy = 0;
+          let minBaseY = Infinity;
+          let maxBaseY = -Infinity;
+          let sumX = 0;
+          let sumZ = 0;
           for (let k = 0; k < outer.length - 1; k++) {
-            ptsXZ.push(this.mvtToLocalXZ(tile, outer[k].x, outer[k].y, f.extent));
-            sumMx += outer[k].x; sumMy += outer[k].y;
+            const [px, pz] = this.mvtToLocalXZ(tile, outer[k].x, outer[k].y, f.extent);
+            ptsXZ.push([px, pz]);
+            sumX += px;
+            sumZ += pz;
+            const y = sampleY(px, pz);
+            if (y < minBaseY) minBaseY = y;
+            if (y > maxBaseY) maxBaseY = y;
           }
-          const baseY = sampleElevationBilinear(
-            tile.elevData, this.baseGroundElev,
-            sumMx / (outer.length - 1) / f.extent, sumMy / (outer.length - 1) / f.extent,
-          ) + minH - 0.5;
-          this.factory.addBuilding(ptsXZ, baseY, rawH, rawColour, isDenseUrban, wallBuckets, roofBuckets, concreteGeoms, solidPolys, tile.buildingPolys);
+          if (!Number.isFinite(minBaseY)) continue;
+
+          // Deduplicate near-identical overlapping ground-level OSM footprints (eliminates facade Z-fighting!)
+          if (minH <= 0.2) {
+            const cx = sumX / ptsXZ.length;
+            const cz = sumZ / ptsXZ.length;
+            let area = 0;
+            for (let k = 0; k < ptsXZ.length; k++) {
+              const a = ptsXZ[k], b = ptsXZ[(k + 1) % ptsXZ.length];
+              area += a[0] * b[1] - b[0] * a[1];
+            }
+            area = Math.abs(area) * 0.5;
+            if (seenFootprints.some((sf) => Math.hypot(sf.cx - cx, sf.cz - cz) < 1.2 && Math.abs(sf.area - area) / Math.max(1, area) < 0.15)) {
+              continue;
+            }
+            seenFootprints.push({ cx, cz, area });
+          }
+
+          this.factory.addBuilding(
+            ptsXZ, minBaseY, maxBaseY, rawH, rawColour, isDenseUrban,
+            wallBuckets, roofBuckets, concreteGeoms, solidPolys, tile.buildingPolys, minH,
+          );
           realBuildingCount++;
         }
       }
@@ -1142,7 +1266,13 @@ export class ChunkManager {
                   [hx + (hw * c - hd * s), hz + (hw * s + hd * c)],
                   [hx + (-hw * c - hd * s), hz + (-hw * s + hd * c)],
                 ];
-                this.factory.addBuilding(rect, sampleY(hx, hz) - 0.5, 0, null, false, wallBuckets, roofBuckets, concreteGeoms, solidPolys, tile.buildingPolys);
+                let minY = Infinity, maxY = -Infinity;
+                for (const [rx, rz] of rect) {
+                  const ry = sampleY(rx, rz);
+                  if (ry < minY) minY = ry;
+                  if (ry > maxY) maxY = ry;
+                }
+                this.factory.addBuilding(rect, minY, maxY, 0, null, false, wallBuckets, roofBuckets, concreteGeoms, solidPolys, tile.buildingPolys, 0);
                 added++;
               }
             }
@@ -1278,11 +1408,12 @@ export class ChunkManager {
       this.breakableProps.registerTileSigns(tile.key, signPlacements);
     }
 
-    // 9. Carve terrain roadbeds (-0.22m) and riverbeds mathematically!
+    // 9. Lightly depress roadbed corridors (-0.07m) and carve riverbeds mathematically!
     carveRoadbedsAndRiverbeds(tile.groundMesh, roadCarveSegs, this.water, waterVolumes.length > 0, tile.width, tile.depth);
     this.collision.invalidateBounds();
 
     // Register solid building, guardrail & urban prop colliders!
+    tile.solidPolys = solidPolys;
     this.collision.registerFootprints(tile.key, solidPolys, solidSegs);
     this.dynamicColliders.registerStaticGroup(tile.key, propCyls, propOBBs);
 
@@ -1307,12 +1438,10 @@ export class ChunkManager {
       });
       this.labelManager.registerTile(tile.key, labelEntries);
     }
+    this.syncOverpassLabels();
 
-    // Upload batched draw calls with strict deterministic hierarchy
-    this.addMergedMesh(tile, parkGeoms, this.factory.parkMaterial, false, false, 1);
-    this.addMergedMesh(tile, farmlandGeoms, this.factory.farmlandMaterial, false, false, 1);
-    this.addMergedMesh(tile, pavedYardGeoms, this.factory.pavedYardMaterial, false, false, 1);
-    this.addMergedMesh(tile, cobbleGeoms, this.factory.cobblestoneMaterial, false, true, 2, false, true);
+    // Upload batched draw calls (ZERO floating landuse/park/plaza sheets — baked directly onto terrain!)
+    this.addMergedMesh(tile, cobbleRoadGeoms, this.factory.cobblestoneMaterial, false, true, 2, false, true);
     this.addMergedMesh(tile, waterGeoms, this.water.material, false, false, 2, true);
     this.addMergedMesh(tile, sidewalkGeoms, this.factory.sidewalkMaterial, false, true, 2, false, true);
     this.addMergedMesh(tile, jRes.junctionSidewalkGeoms, this.factory.sidewalkMaterial, false, true, 2, false, true);
@@ -1467,7 +1596,13 @@ export class ChunkManager {
     } catch { return null; }
   }
 
-  private placeParkedCars(pts: Point3[], offsetDist: number, spacing: number, out: InstancePlacement[]): void {
+  private placeParkedCars(
+    pts: Point3[],
+    offsetDist: number,
+    spacing: number,
+    out: InstancePlacement[],
+    sampleY?: (x: number, z: number) => number,
+  ): void {
     if (out.length >= 24) return;
     let accum = spacing * 0.6, side = 1;
     for (let i = 0; i < pts.length - 1; i++) {
@@ -1479,7 +1614,7 @@ export class ChunkManager {
       while (accum <= segLen && out.length < 24) {
         const t = accum / segLen;
         const px = a.x + dx * t + nx * side, pz = a.z + dz * t + nz * side;
-        const py = a.y + (b.y - a.y) * t + 0.19;
+        const py = (sampleY ? sampleY(px, pz) : a.y + (b.y - a.y) * t) + 0.06;
         if (hash2D(px, pz) > 0.42) {
           out.push({
             x: px, y: py, z: pz,
@@ -1500,28 +1635,30 @@ export class ChunkManager {
     barkOut: THREE.BufferGeometry[], foliageOut: THREE.BufferGeometry[],
     glbTrees: InstancePlacement[], benches: InstancePlacement[],
     propCyls: StaticCylinderCollider[], propOBBs: StaticOBBCollider[], maxTrees: number,
+    sampleY: (x: number, z: number) => number,
   ): void {
     if (!ring || ring.length < 4 || barkOut.length > 400) return;
     let sumMx = 0, sumMy = 0;
     for (let i = 0; i < ring.length - 1; i++) { sumMx += ring[i].x; sumMy += ring[i].y; }
     const cMx = sumMx / (ring.length - 1), cMy = sumMy / (ring.length - 1);
     const [cx, cz] = this.mvtToLocalXZ(tile, cMx, cMy, extent);
-    const baseY = sampleElevationBilinear(tile.elevData, this.baseGroundElev, cMx / extent, cMy / extent);
     for (let i = 0; i < maxTrees; i++) {
       const a = (i / maxTrees) * Math.PI * 2 + hash2D(i, cMx) * 0.9;
       const dist = 5 + hash2D(cMy, i) * 20;
       const tx = cx + Math.cos(a) * dist, tz = cz + Math.sin(a) * dist;
+      const ty = sampleY(tx, tz);
       if (i % 3 === 0 && glbTrees.length < 16) {
-        glbTrees.push({ x: tx, y: baseY, z: tz, yaw: hash2D(tx, tz) * Math.PI * 2, scale: 0.9 + hash2D(tz, tx) * 0.35 });
+        glbTrees.push({ x: tx, y: ty, z: tz, yaw: hash2D(tx, tz) * Math.PI * 2, scale: 0.9 + hash2D(tz, tx) * 0.35 });
       } else {
-        this.factory.addAlphaCardTree(tx, baseY, tz, 0.9 + hash2D(tx, tz) * 0.65, barkOut, foliageOut);
+        this.factory.addAlphaCardTree(tx, ty, tz, 0.9 + hash2D(tx, tz) * 0.65, barkOut, foliageOut);
       }
-      propCyls.push({ id: `${tile.key}_pt_${propCyls.length}`, x: tx, z: tz, minY: baseY - 0.5, maxY: baseY + 5.0, radius: 0.38, kind: 'tree' });
+      propCyls.push({ id: `${tile.key}_pt_${propCyls.length}`, x: tx, z: tz, minY: ty - 0.5, maxY: ty + 5.0, radius: 0.38, kind: 'tree' });
     }
     if (benches.length < 18) {
       const bx = cx + 3, bz = cz + 2, byaw = hash2D(cx, cz) * Math.PI;
-      benches.push({ x: bx, y: baseY + 0.04, z: bz, yaw: byaw, scale: 1.0 });
-      propOBBs.push({ id: `${tile.key}_bn_${benches.length}`, x: bx, z: bz, minY: baseY - 0.3, maxY: baseY + 1.0, halfW: 0.8, halfL: 0.35, yaw: byaw, massKg: 120, kind: 'bench' });
+      const by = sampleY(bx, bz);
+      benches.push({ x: bx, y: by + 0.04, z: bz, yaw: byaw, scale: 1.0 });
+      propOBBs.push({ id: `${tile.key}_bn_${benches.length}`, x: bx, z: bz, minY: by - 0.3, maxY: by + 1.0, halfW: 0.8, halfL: 0.35, yaw: byaw, massKg: 120, kind: 'bench' });
     }
   }
 
@@ -1536,6 +1673,14 @@ export class ChunkManager {
     this.collision.unregisterTileScene(tile.groundMesh);
     if (tile.groundMesh.geometry.boundsTree) tile.groundMesh.geometry.disposeBoundsTree();
     tile.groundMesh.geometry.dispose();
+    if (tile.groundMesh.material !== this.factory.groundMaterial) {
+      (tile.groundMesh.material as THREE.Material).dispose();
+    }
+    if (tile.biomeMap) {
+      tile.biomeMap.dispose();
+      tile.biomeMap = null;
+    }
+    tile.preCarveHeights = null;
     for (const m of tile.extraMeshes) {
       this.collision.unregisterTileScene(m);
       if (m.geometry.boundsTree) m.geometry.disposeBoundsTree();
@@ -1548,6 +1693,8 @@ export class ChunkManager {
   private clearWorld(): void {
     for (const tile of this.tiles.values()) this.disposeCityTile(tile);
     this.tiles.clear();
+    this.pendingOverpassPlaces = [];
+    this.centerElevPromise = null;
     this.breakableProps?.unregisterTileSigns('overpass_bus_stops');
     this.labelManager?.clear();
     this.collision.clear();

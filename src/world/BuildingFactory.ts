@@ -26,6 +26,79 @@ function ringSignedAreaXZ(pts: Array<[number, number]>): number {
   return sum * 0.5;
 }
 
+/**
+ * Gently insets building footprint vertices inward along averaged edge normals (~0.045m)
+ * so adjacent shared/party walls in dense Bucharest NEVER suffer coplanar diagonal Z-fighting.
+ * Safely skips/clamps skinny footprints (< 3m) so concave rings can never invert.
+ */
+function insetPolygonXZ(
+  ring: Array<[number, number]>,
+  insetDist: number,
+  spanX: number,
+  spanZ: number,
+): Array<[number, number]> {
+  const minSpan = Math.min(spanX, spanZ);
+  if (ring.length < 3 || minSpan < 3.0) return ring;
+  const effInset = Math.min(insetDist, minSpan * 0.08);
+  if (effInset < 0.008) return ring;
+
+  const n = ring.length;
+  const out: Array<[number, number]> = new Array(n);
+  // Compute signed area in (x, z) to orient inward normals reliably
+  let signedXZ = 0;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    signedXZ += a[0] * b[1] - b[0] * a[1];
+  }
+  const sign = signedXZ >= 0 ? 1 : -1;
+
+  for (let i = 0; i < n; i++) {
+    const prev = ring[(i - 1 + n) % n];
+    const curr = ring[i];
+    const next = ring[(i + 1) % n];
+
+    const e1x = curr[0] - prev[0];
+    const e1z = curr[1] - prev[1];
+    const l1 = Math.hypot(e1x, e1z) || 1;
+    const e2x = next[0] - curr[0];
+    const e2z = next[1] - curr[1];
+    const l2 = Math.hypot(e2x, e2z) || 1;
+
+    // Inward normals perpendicular to edges
+    const n1x = (-e1z / l1) * sign;
+    const n1z = (e1x / l1) * sign;
+    const n2x = (-e2z / l2) * sign;
+    const n2z = (e2x / l2) * sign;
+
+    let bx = n1x + n2x;
+    let bz = n1z + n2z;
+    const bl = Math.hypot(bx, bz);
+    if (bl < 0.2) {
+      bx = n1x;
+      bz = n1z;
+    } else {
+      bx /= bl;
+      bz /= bl;
+    }
+    const dot = Math.max(0.45, bx * n1x + bz * n1z);
+    const miter = Math.min(effInset * 1.6, effInset / dot);
+    out[i] = [curr[0] + bx * miter, curr[1] + bz * miter];
+  }
+
+  // Guard against degenerate/inverted inset
+  let outArea = 0;
+  for (let i = 0; i < n; i++) {
+    const a = out[i];
+    const b = out[(i + 1) % n];
+    outArea += a[0] * b[1] - b[0] * a[1];
+  }
+  if (Math.sign(outArea) !== Math.sign(signedXZ) || Math.abs(outArea) < Math.abs(signedXZ) * 0.5) {
+    return ring;
+  }
+  return out;
+}
+
 export function normalizeGeometry(
   raw: THREE.BufferGeometry,
   keepColor = false,
@@ -418,6 +491,89 @@ export class BuildingFactory {
     this.parkMaterial.color.set(isDark ? 0x3b5c3e : 0x8ab87e);
   }
 
+  /**
+   * Creates a per-tile 3D terrain material with OSM biome splatting baked onto the actual
+   * 128×128 terrain triangles (ZERO floating landuse/park/plaza sheets!).
+   */
+  public createTerrainTileMaterial(
+    biomeMap: THREE.CanvasTexture,
+    tileWidth: number,
+    tileDepth: number,
+  ): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xd0dac4,
+      map: this.textures.ground.map,
+      normalMap: this.textures.ground.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.94,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
+    });
+
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uBiomeMap = { value: biomeMap };
+      shader.uniforms.uFarmlandMap = { value: this.textures.farmland.map };
+      shader.uniforms.uCobbleMap = { value: this.textures.cobblestone.map };
+      shader.uniforms.uTileSize = { value: new THREE.Vector2(tileWidth, tileDepth) };
+      shader.uniforms.uNight = WEATHER_UNIFORMS.night;
+      shader.uniforms.uWetness = WEATHER_UNIFORMS.wetness;
+
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec2 vBiomeUv;')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\nvBiomeUv = uv;');
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform sampler2D uBiomeMap;
+          uniform sampler2D uFarmlandMap;
+          uniform sampler2D uCobbleMap;
+          uniform vec2 uTileSize;
+          uniform float uNight;
+          uniform float uWetness;
+          varying vec2 vBiomeUv;`,
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          vec3 bMask = texture2D(uBiomeMap, vBiomeUv).rgb;
+          vec2 tileMeters = vBiomeUv * uTileSize;
+          float parkW = bMask.r;
+          float farmW = bMask.g;
+          float cobbleFull = smoothstep(0.55, 0.95, bMask.b);
+          float urbanW = smoothstep(0.08, 0.34, bMask.b) * (1.0 - cobbleFull) * (1.0 - parkW) * (1.0 - farmW);
+          if (farmW > 0.01) {
+            vec3 farmCol = pow(max(texture2D(uFarmlandMap, tileMeters / 16.0).rgb, vec3(0.0)), vec3(2.2));
+            diffuseColor.rgb = mix(diffuseColor.rgb, farmCol, farmW * 0.62);
+          }
+          if (parkW > 0.01) {
+            vec3 parkCol = mix(diffuseColor.rgb, vec3(0.16, 0.32, 0.13), 0.52);
+            diffuseColor.rgb = mix(diffuseColor.rgb, parkCol, parkW);
+          }
+          if (urbanW > 0.01) {
+            vec3 yardCol = vec3(0.32, 0.33, 0.34);
+            diffuseColor.rgb = mix(diffuseColor.rgb, yardCol, urbanW * 0.28);
+          }
+          if (cobbleFull > 0.01) {
+            vec3 cobCol = pow(max(texture2D(uCobbleMap, tileMeters / 4.2).rgb, vec3(0.0)), vec3(2.2));
+            diffuseColor.rgb = mix(diffuseColor.rgb, cobCol, cobbleFull);
+          }
+          diffuseColor.rgb *= mix(1.0, 0.44, uNight) * mix(1.0, 0.78, uWetness * (0.35 + 0.65 * cobbleFull));`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          float cobWetMask = smoothstep(0.55, 0.95, texture2D(uBiomeMap, vBiomeUv).b);
+          roughnessFactor = mix(roughnessFactor, max(0.18, roughnessFactor * 0.32), cobWetMask * uWetness);`,
+        );
+    };
+    mat.customProgramCacheKey = () => 'worlddrive-terrain-splat-v1';
+    return mat;
+  }
+
   public updateWeatherSurface(wetness: number, night: number): void {
     const w = Math.max(0, Math.min(1, wetness));
     const n = Math.max(0, Math.min(1, night));
@@ -582,7 +738,8 @@ export class BuildingFactory {
 
   public addBuilding(
     ptsXZ: Array<[number, number]>,
-    baseY: number,
+    minBaseY: number,
+    maxBaseY: number,
     rawRenderHeight: number,
     rawColour: string | null,
     isDenseUrban: boolean,
@@ -591,17 +748,18 @@ export class BuildingFactory {
     concreteOut: THREE.BufferGeometry[],
     solidPolysOut: SolidPolygon[],
     minimapPolysOut: Array<{ pts: Array<[number, number]> }>,
+    minH = 0,
   ): void {
     if (ptsXZ.length < 3) return;
     const signed = ringSignedAreaXZ(ptsXZ);
     const area = Math.abs(signed);
     if (area < 8) return;
 
-    const ring = signed < 0 ? [...ptsXZ].reverse() : ptsXZ;
+    const rawRing = signed < 0 ? [...ptsXZ].reverse() : ptsXZ;
 
     let sumX = 0, sumZ = 0;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (const [x, z] of ring) {
+    for (const [x, z] of rawRing) {
       sumX += x;
       sumZ += z;
       if (x < minX) minX = x;
@@ -609,10 +767,15 @@ export class BuildingFactory {
       if (z < minZ) minZ = z;
       if (z > maxZ) maxZ = z;
     }
-    const cx = sumX / ring.length;
-    const cz = sumZ / ring.length;
+    const cx = sumX / rawRing.length;
+    const cz = sumZ / rawRing.length;
     const spanX = maxX - minX;
     const spanZ = maxZ - minZ;
+
+    // Deterministic per-building inset (0.06m..0.20m) separates coplanar party walls
+    // AND overlapping building/building:part edges to eliminate diagonal Z-fighting!
+    const wallInset = 0.06 + hash2D(cx * 7.1 + 3.3, cz * 3.7 + 9.1) * 0.14;
+    const ring = insetPolygonXZ(rawRing, wallInset, spanX, spanZ);
 
     const paletteChoice = resolveBuildingPalette(
       Math.round(cx * 3.1) + Math.round(cz * 7.3) * 131,
@@ -627,20 +790,23 @@ export class BuildingFactory {
     const s1 = hash2D(Math.round(cx * 2), Math.round(cz * 2));
     const s2 = hash2D(Math.round(cx * 5 + 17), Math.round(cz * 5 + 9));
 
-    const topY = baseY + wallHeight;
+    const foundationY = minH > 0.2 ? maxBaseY + minH : minBaseY - 2.2;
+    const avgBaseY = (minBaseY + maxBaseY) * 0.5;
+    const roofJitter = (hash2D(cx * 11, cz * 13) - 0.5) * 0.08;
+    const topY = Math.max(maxBaseY + 3.0, avgBaseY + wallHeight) + roofJitter;
 
     solidPolysOut.push({
-      pts: ring,
+      pts: rawRing,
       minX,
       maxX,
       minZ,
       maxZ,
-      minY: baseY - 1,
+      minY: foundationY - 0.5,
       maxY: topY + 6,
     });
-    if (minimapPolysOut.length < 2200) minimapPolysOut.push({ pts: ring });
+    if (minimapPolysOut.length < 2200) minimapPolysOut.push({ pts: rawRing });
 
-    // Metric world-space UVs for outward walls
+    // Metric world-space UVs for outward walls anchored to uphill street grade (maxBaseY)
     const pos: number[] = [], norm: number[] = [], uv: number[] = [];
     const uvUnit =
       wallStyle === 'house-cream' || wallStyle === 'house-white'
@@ -648,6 +814,8 @@ export class BuildingFactory {
         : wallStyle === 'glass-office'
           ? 18.0
           : 14.0;
+    const v0 = (foundationY - maxBaseY) / uvUnit;
+    const v1 = Math.max(v0 + 0.35, (topY - maxBaseY) / uvUnit);
 
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
@@ -660,18 +828,17 @@ export class BuildingFactory {
       const nx = -dz / edgeLen;
       const nz = dx / edgeLen;
       const u1 = Math.max(0.25, edgeLen / uvUnit);
-      const v1 = Math.max(0.35, wallHeight / uvUnit);
 
       pos.push(
-        a[0], baseY, a[1],
-        b[0], baseY, b[1],
+        a[0], foundationY, a[1],
+        b[0], foundationY, b[1],
         b[0], topY, b[1],
-        a[0], baseY, a[1],
+        a[0], foundationY, a[1],
         b[0], topY, b[1],
         a[0], topY, a[1],
       );
       for (let k = 0; k < 6; k++) norm.push(nx, 0, nz);
-      uv.push(0, 0, u1, 0, u1, v1, 0, 0, u1, v1, 0, v1);
+      uv.push(0, v0, u1, v0, u1, v1, 0, v0, u1, v1, 0, v1);
     }
 
     if (pos.length >= 18) {
@@ -729,7 +896,7 @@ export class BuildingFactory {
         if (wallStyle === 'industrial' && area > 950 && s1 > 0.55 && concreteOut.length < 480) {
           const silo = normalizeGeometry(new THREE.CylinderGeometry(2.6, 2.6, wallHeight * 0.9, 12), false);
           if (silo) {
-            silo.translate(minX - 3.6, baseY + wallHeight * 0.45, cz);
+            silo.translate(minX - 3.6, avgBaseY + wallHeight * 0.45, cz);
             concreteOut.push(silo);
           }
         } else if (wallHeight >= 10 && area >= 220 && concreteOut.length < 480) {

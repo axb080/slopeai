@@ -375,14 +375,14 @@ export function buildBridgeMeshes(
 
   // Haunched concrete cross-section profile around deck (lateral offset r, vertical offset y)
   const deckProfile: Array<[number, number, number, number]> = [
-    [-hw, 0.16, -1, 0.3],
-    [-hw - 0.14, -0.18, -0.92, -0.35],
+    [-hw, 0.04, -1, 0.3],
+    [-hw - 0.14, -0.22, -0.92, -0.35],
     [-hw + 0.52, -0.58, -0.68, -0.73],
     [-hw + 1.35, -soffitDepth, -0.22, -0.97],
     [hw - 1.35, -soffitDepth, 0.22, -0.97],
     [hw - 0.52, -0.58, 0.68, -0.73],
-    [hw + 0.14, -0.18, 0.92, -0.35],
-    [hw, 0.16, 1, 0.3],
+    [hw + 0.14, -0.22, 0.92, -0.35],
+    [hw, 0.04, 1, 0.3],
   ];
 
   // Swept cylindrical top railing tube (8-segment smooth circle at top of barrier)
@@ -403,37 +403,37 @@ export function buildBridgeMeshes(
     const segLen = b.s - a.s;
     if (segLen < 0.05) continue;
 
-    // 1. Roadway Asphalt Deck (aligned flush with primary roads at +0.19m!)
+    // 1. Roadway Asphalt Deck (aligned flush with terrain-conformed primary roads at +0.055m!)
     pushQuad(
       aPos, aNorm, aUv,
-      a.x - a.rx * asphaltHW, a.y + 0.19, a.z - a.rz * asphaltHW,
-      a.x + a.rx * asphaltHW, a.y + 0.19, a.z + a.rz * asphaltHW,
-      b.x + b.rx * asphaltHW, b.y + 0.19, b.z + b.rz * asphaltHW,
-      b.x - b.rx * asphaltHW, b.y + 0.19, b.z - b.rz * asphaltHW,
+      a.x - a.rx * asphaltHW, a.y + 0.055, a.z - a.rz * asphaltHW,
+      a.x + a.rx * asphaltHW, a.y + 0.055, a.z + a.rz * asphaltHW,
+      b.x + b.rx * asphaltHW, b.y + 0.055, b.z + b.rz * asphaltHW,
+      b.x - b.rx * asphaltHW, b.y + 0.055, b.z - b.rz * asphaltHW,
       0, 1, 0,
       0, a.s * 0.09, 1, b.s * 0.09,
     );
 
-    // 2. Raised Chamfered Sidewalks (+0.26m)
+    // 2. Raised Chamfered Sidewalks (+0.11m, flush with terrain-conformed flanking sidewalks!)
     for (const side of [-1, 1]) {
       const rIn = side * asphaltHW;
       const rOut = side * hw;
       pushQuad(
         swPos, swNorm, swUv,
-        a.x + a.rx * rIn, a.y + 0.24, a.z + a.rz * rIn,
-        a.x + a.rx * rOut, a.y + 0.24, a.z + a.rz * rOut,
-        b.x + b.rx * rOut, b.y + 0.24, b.z + b.rz * rOut,
-        b.x + b.rx * rIn, b.y + 0.24, b.z + b.rz * rIn,
+        a.x + a.rx * rIn, a.y + 0.11, a.z + a.rz * rIn,
+        a.x + a.rx * rOut, a.y + 0.11, a.z + a.rz * rOut,
+        b.x + b.rx * rOut, b.y + 0.11, b.z + b.rz * rOut,
+        b.x + b.rx * rIn, b.y + 0.11, b.z + b.rz * rIn,
         0, 1, 0,
         0, va, curbW / 3, vb,
       );
-      // Inner chamfered curb riser
+      // Inner chamfered curb riser (+0.03 to +0.11)
       pushQuad(
         cPos, cNorm, cUv,
-        a.x + a.rx * rIn, a.y + 0.14, a.z + a.rz * rIn,
-        b.x + b.rx * rIn, b.y + 0.14, b.z + b.rz * rIn,
-        b.x + b.rx * rIn, b.y + 0.24, b.z + b.rz * rIn,
-        a.x + a.rx * rIn, a.y + 0.24, a.z + a.rz * rIn,
+        a.x + a.rx * rIn, a.y + 0.03, a.z + a.rz * rIn,
+        b.x + b.rx * rIn, b.y + 0.03, b.z + b.rz * rIn,
+        b.x + b.rx * rIn, b.y + 0.11, b.z + b.rz * rIn,
+        a.x + a.rx * rIn, a.y + 0.11, a.z + a.rz * rIn,
         -side * a.rx, 0.25, -side * a.rz,
         0, va, 0.2, vb,
       );
@@ -462,27 +462,27 @@ export function buildBridgeMeshes(
     for (const side of [-1, 1]) {
       const rB = side * (hw - 0.12);
       const outN = side;
-      // Concrete parapet curb wall
+      // Concrete parapet curb wall (flush with +0.11m sidewalk)
       pushQuad(
         cPos, cNorm, cUv,
-        a.x + a.rx * rB, a.y + 0.2, a.z + a.rz * rB,
-        a.x + a.rx * (rB + side * 0.22), a.y + 0.2, a.z + a.rz * (rB + side * 0.22),
-        b.x + b.rx * (rB + side * 0.22), b.y + 0.2, b.z + b.rz * (rB + side * 0.22),
-        b.x + b.rx * rB, b.y + 0.2, b.z + b.rz * rB,
+        a.x + a.rx * rB, a.y + 0.1, a.z + a.rz * rB,
+        a.x + a.rx * (rB + side * 0.22), a.y + 0.1, a.z + a.rz * (rB + side * 0.22),
+        b.x + b.rx * (rB + side * 0.22), b.y + 0.1, b.z + b.rz * (rB + side * 0.22),
+        b.x + b.rx * rB, b.y + 0.1, b.z + b.rz * rB,
         0, 1, 0, 0, va, 0.2, vb,
       );
       pushQuad(
         cPos, cNorm, cUv,
-        a.x + a.rx * (rB + side * 0.22), a.y + 0.2, a.z + a.rz * (rB + side * 0.22),
-        b.x + b.rx * (rB + side * 0.22), b.y + 0.2, b.z + b.rz * (rB + side * 0.22),
+        a.x + a.rx * (rB + side * 0.22), a.y + 0.1, a.z + a.rz * (rB + side * 0.22),
+        b.x + b.rx * (rB + side * 0.22), b.y + 0.1, b.z + b.rz * (rB + side * 0.22),
         b.x + b.rx * (rB + side * 0.12), b.y + barrierH, b.z + b.rz * (rB + side * 0.12),
         a.x + a.rx * (rB + side * 0.12), a.y + barrierH, a.z + a.rz * (rB + side * 0.12),
         outN * a.rx, 0.2, outN * a.rz, 0, va, 0.35, vb,
       );
       pushQuad(
         cPos, cNorm, cUv,
-        b.x + b.rx * rB, b.y + 0.2, b.z + b.rz * rB,
-        a.x + a.rx * rB, a.y + 0.2, a.z + a.rz * rB,
+        b.x + b.rx * rB, b.y + 0.1, b.z + b.rz * rB,
+        a.x + a.rx * rB, a.y + 0.1, a.z + a.rz * rB,
         a.x + a.rx * (rB + side * 0.08), a.y + barrierH, a.z + a.rz * (rB + side * 0.08),
         b.x + b.rx * (rB + side * 0.08), b.y + barrierH, b.z + b.rz * (rB + side * 0.08),
         -outN * a.rx, 0.2, -outN * a.rz, 0, vb, 0.35, va,
