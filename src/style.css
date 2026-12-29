@@ -374,7 +374,17 @@ body {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 4px;
-  max-width: 460px;
+  max-width: 440px;
+}
+
+@media (max-width: 1180px) {
+  .keybinds-bar {
+    max-width: 360px;
+    gap: 3px;
+  }
+  .action-prompt {
+    left: 44%;
+  }
 }
 
 .kbd-chip {

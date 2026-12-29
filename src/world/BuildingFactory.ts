@@ -113,8 +113,8 @@ export class BuildingFactory {
       roughness: 0.95,
       metalness: 0.0,
       polygonOffset: true,
-      polygonOffsetFactor: 3,
-      polygonOffsetUnits: 3,
+      polygonOffsetFactor: 6,
+      polygonOffsetUnits: 6,
     });
 
     this.farmlandMaterial = new THREE.MeshStandardMaterial({
@@ -124,8 +124,8 @@ export class BuildingFactory {
       normalScale: new THREE.Vector2(0.7, 0.7),
       roughness: 0.96,
       polygonOffset: true,
-      polygonOffsetFactor: 3,
-      polygonOffsetUnits: 3,
+      polygonOffsetFactor: 6,
+      polygonOffsetUnits: 6,
     });
 
     this.cobblestoneMaterial = new THREE.MeshStandardMaterial({
@@ -146,8 +146,8 @@ export class BuildingFactory {
       normalScale: new THREE.Vector2(0.45, 0.45),
       roughness: 0.92,
       polygonOffset: true,
-      polygonOffsetFactor: 5,
-      polygonOffsetUnits: 5,
+      polygonOffsetFactor: 8,
+      polygonOffsetUnits: 8,
     });
 
     this.gravelRoadMaterial = new THREE.MeshStandardMaterial({

@@ -309,22 +309,65 @@ function createSidewalkPBR(aniso: number): SimplePBRSet {
   hc.height = size;
   const hctx = hc.getContext('2d')!;
 
-  ctx.fillStyle = '#aeb5bf';
+  // Dark mortar base
+  ctx.fillStyle = '#5e646c';
   ctx.fillRect(0, 0, size, size);
-  hctx.fillStyle = '#d4d4d4';
+  hctx.fillStyle = '#262626';
   hctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 6000; i++) {
-    const v = 148 + Math.floor(Math.random() * 40);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    ctx.fillRect(Math.random() * size, Math.random() * size, 2.5, 2.5);
+  const tiles = 8;
+  const step = size / tiles;
+  const gap = 3;
+  for (let row = 0; row < tiles; row++) {
+    for (let col = 0; col < tiles; col++) {
+      const h = hash2D(col * 3.1 + 7, row * 5.7 + 13);
+      const warm = (hash2D(row * 11.3, col * 2.9) - 0.5) * 10;
+      const base = 166 + (h - 0.5) * 26;
+      const r = Math.round(base + warm * 0.7);
+      const g = Math.round(base + warm * 0.25);
+      const b = Math.round(base - warm * 0.45 + 3);
+      const x = col * step;
+      const y = row * step;
+
+      // Chamfered outer rim (slightly darker bevel)
+      ctx.fillStyle = `rgb(${r - 18},${g - 18},${b - 18})`;
+      ctx.fillRect(x + gap * 0.5, y + gap * 0.5, step - gap, step - gap);
+      hctx.fillStyle = '#929292';
+      hctx.fillRect(x + gap * 0.5, y + gap * 0.5, step - gap, step - gap);
+
+      // Raised inner paver face
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(x + gap, y + gap, step - gap * 2, step - gap * 2);
+      const hv = 198 + Math.round((h - 0.5) * 28);
+      hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+      hctx.fillRect(x + gap, y + gap, step - gap * 2, step - gap * 2);
+
+      // Subtle directional bevel highlight (top-left light, bottom-right shade)
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(x + gap, y + gap, step - gap * 2, 2);
+      ctx.fillRect(x + gap, y + gap, 2, step - gap * 2);
+      ctx.fillStyle = 'rgba(30,34,40,0.16)';
+      ctx.fillRect(x + gap, y + step - gap - 2, step - gap * 2, 2);
+      ctx.fillRect(x + step - gap - 2, y + gap, 2, step - gap * 2);
+    }
   }
 
-  ctx.strokeStyle = 'rgba(54, 60, 68, 0.34)';
-  ctx.lineWidth = 3.5;
-  hctx.strokeStyle = '#303030';
-  hctx.lineWidth = 5;
-  for (let i = 0; i <= size; i += 64) {
+  // Fine stone aggregate micro-grain & subtle grime specks
+  for (let i = 0; i < 8500; i++) {
+    const px = Math.random() * size;
+    const py = Math.random() * size;
+    const dark = Math.random() > 0.45;
+    ctx.fillStyle = dark ? 'rgba(38,42,48,0.11)' : 'rgba(245,244,240,0.11)';
+    ctx.fillRect(px, py, 2, 2);
+    const hv = dark ? 140 : 230;
+    hctx.fillStyle = `rgba(${hv},${hv},${hv},0.22)`;
+    hctx.fillRect(px, py, 1.5, 1.5);
+  }
+
+  // Subtle joint wear/dirt halos
+  ctx.strokeStyle = 'rgba(42, 46, 52, 0.24)';
+  ctx.lineWidth = 4;
+  for (let i = 0; i <= size; i += step) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
     ctx.lineTo(i, size);
@@ -333,19 +376,11 @@ function createSidewalkPBR(aniso: number): SimplePBRSet {
     ctx.moveTo(0, i);
     ctx.lineTo(size, i);
     ctx.stroke();
-    hctx.beginPath();
-    hctx.moveTo(i, 0);
-    hctx.lineTo(i, size);
-    hctx.stroke();
-    hctx.beginPath();
-    hctx.moveTo(0, i);
-    hctx.lineTo(size, i);
-    hctx.stroke();
   }
 
   return {
     map: makeTex(c, THREE.SRGBColorSpace, aniso),
-    normalMap: buildNormalFromHeight(hc, 1.5, aniso),
+    normalMap: buildNormalFromHeight(hc, 1.95, aniso),
   };
 }
 
@@ -514,6 +549,33 @@ function drawLitWindow(
   }
 }
 
+function addPlasterGrain(
+  ctx: CanvasRenderingContext2D,
+  hctx: CanvasRenderingContext2D,
+  size: number,
+  count: number,
+  alpha = 0.05,
+): void {
+  for (let i = 0; i < count; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const w = 1.5 + Math.random() * 2.5;
+    const dark = Math.random() > 0.45;
+    ctx.fillStyle = dark ? `rgba(34,30,26,${alpha})` : `rgba(255,252,246,${alpha * 0.85})`;
+    ctx.fillRect(x, y, w, w);
+    hctx.fillStyle = dark ? 'rgba(155,155,155,0.22)' : 'rgba(225,225,225,0.22)';
+    hctx.fillRect(x, y, w, w);
+  }
+}
+
+function addWeatherStreak(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, strength = 0.16): void {
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, `rgba(48,44,38,${strength})`);
+  g.addColorStop(1, 'rgba(48,44,38,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y, w, h);
+}
+
 function createWallPBR(style: WallStyleId, aniso: number): WallPBRSet {
   const size = 512;
   const c = document.createElement('canvas');
@@ -536,97 +598,192 @@ function createWallPBR(style: WallStyleId, aniso: number): WallPBRSet {
   if (style === 'house-cream' || style === 'house-white') {
     ctx.fillStyle = style === 'house-cream' ? '#e7cbb0' : '#efebe3';
     ctx.fillRect(0, 0, size, size);
-    // Stone plinth base
-    ctx.fillStyle = style === 'house-cream' ? '#827162' : '#966b59';
-    ctx.fillRect(0, size - 74, size, 74);
-    for (let i = 0; i < 4000; i++) {
-      ctx.fillStyle = 'rgba(0,0,0,0.035)';
-      ctx.fillRect(Math.random() * size, Math.random() * size, 3, 3);
+    // Subtle plaster grain & top eave shadow
+    addPlasterGrain(ctx, hctx, size, 6500, 0.055);
+    addWeatherStreak(ctx, 0, 0, size, 34, 0.18);
+    // Coursed stone plinth base
+    ctx.fillStyle = style === 'house-cream' ? '#7a695b' : '#8c6452';
+    ctx.fillRect(0, size - 78, size, 78);
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fillRect(0, size - 80, size, 5);
+    ctx.strokeStyle = 'rgba(40,34,28,0.34)';
+    ctx.lineWidth = 2;
+    for (let y = size - 78; y < size; y += 26) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(size, y); ctx.stroke();
+      const off = ((y / 26) % 2) * 32;
+      for (let x = -off; x < size; x += 64) {
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 26); ctx.stroke();
+      }
     }
+    hctx.fillStyle = '#e0e0e0';
+    hctx.fillRect(0, size - 80, size, 6);
+
     const cols = 3;
     const cw = size / cols;
     for (let r = 0; r < 2; r++) {
       for (let col = 0; col < cols; col++) {
         const wx = col * cw + 46;
         const wy = r * 204 + 66;
+        // Outer recessed plaster surround & lintel
+        ctx.fillStyle = style === 'house-cream' ? '#f5efe6' : '#ddd7cd';
+        ctx.fillRect(wx - 10, wy - 12, 98, 108);
+        ctx.fillStyle = 'rgba(30,24,18,0.22)';
+        ctx.fillRect(wx - 6, wy - 6, 90, 96);
         drawLitWindow(ctx, ectx, hctx, wx, wy, 78, 86, 0.42, r * 11 + col * 5);
-        // Window sill
+        // Window sill + drip weathering streak
         ctx.fillStyle = '#d4cec4';
-        ctx.fillRect(wx - 8, wy + 86, 94, 10);
+        ctx.fillRect(wx - 12, wy + 86, 102, 11);
+        addWeatherStreak(ctx, wx - 10, wy + 97, 98, 28, 0.16);
+        hctx.fillStyle = '#f2f2f2';
+        hctx.fillRect(wx - 12, wy + 86, 102, 11);
       }
     }
   } else if (style === 'block-panel') {
-    // Classic Romanian precast concrete apartment block with recessed balconies
+    // Classic Romanian precast concrete apartment block with recessed balconies & panel seams
     ctx.fillStyle = '#d1ccc2';
     ctx.fillRect(0, 0, size, size);
+    addPlasterGrain(ctx, hctx, size, 7500, 0.065);
+    addWeatherStreak(ctx, 0, 0, size, 42, 0.2);
+
+    // Subtle per-panel tone modulation
+    for (let ry = 0; ry < 4; ry++) {
+      for (let rx = 0; rx < 4; rx++) {
+        const t = (hash2D(rx * 5.3, ry * 9.1) - 0.5) * 18;
+        ctx.fillStyle = t > 0 ? `rgba(255,252,245,${t / 255})` : `rgba(48,44,40,${-t / 255})`;
+        ctx.fillRect(rx * 128 + 2, ry * 128 + 2, 124, 124);
+      }
+    }
     for (let y = 0; y < size; y += 64) {
-      ctx.fillStyle = 'rgba(72, 68, 62, 0.28)';
+      ctx.fillStyle = 'rgba(64, 60, 54, 0.34)';
       ctx.fillRect(0, y, size, 3);
-      hctx.fillStyle = '#686868';
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(0, y + 3, size, 1.5);
+      hctx.fillStyle = '#5c5c5c';
       hctx.fillRect(0, y, size, 3);
     }
     for (let x = 0; x < size; x += 64) {
-      ctx.fillStyle = 'rgba(72, 68, 62, 0.22)';
+      ctx.fillStyle = 'rgba(64, 60, 54, 0.26)';
       ctx.fillRect(x, 0, 2, size);
+      hctx.fillStyle = '#707070';
+      hctx.fillRect(x, 0, 2, size);
     }
     for (let row = 0; row < 4; row++) {
       for (let col = 0; col < 4; col++) {
         const bx = col * 128 + 14;
         const by = row * 128 + 22;
         if (col === 1 || col === 2) {
-          // Recessed / enclosed balcony bay
+          // Deep recessed / enclosed balcony bay with cast inner shadow & parapet ribbing
+          ctx.fillStyle = 'rgba(32,36,42,0.28)';
+          ctx.fillRect(bx - 2, by - 4, 104, 62);
           ctx.fillStyle = '#9aa0a6';
           ctx.fillRect(bx, by + 56, 100, 40);
+          ctx.fillStyle = 'rgba(42,46,52,0.26)';
+          for (let rx = bx + 12; rx < bx + 98; rx += 16) ctx.fillRect(rx, by + 58, 2, 36);
+          ctx.fillStyle = 'rgba(255,255,255,0.22)';
+          ctx.fillRect(bx - 4, by + 53, 108, 4);
           drawLitWindow(ctx, ectx, hctx, bx + 8, by + 6, 84, 50, 0.48, row * 17 + col * 9);
-          ctx.fillStyle = '#6b727a';
-          ctx.fillRect(bx - 4, by + 94, 108, 8);
-          hctx.fillStyle = '#f2f2f2';
-          hctx.fillRect(bx, by + 56, 100, 40);
+          // Concrete slab edge & runoff shadow
+          ctx.fillStyle = '#686f77';
+          ctx.fillRect(bx - 5, by + 94, 110, 9);
+          addWeatherStreak(ctx, bx - 4, by + 103, 108, 20, 0.22);
+          hctx.fillStyle = '#f5f5f5';
+          hctx.fillRect(bx - 2, by + 55, 104, 44);
         } else {
+          ctx.fillStyle = '#e2ddd4';
+          ctx.fillRect(bx + 10, by + 12, 80, 74);
           drawLitWindow(ctx, ectx, hctx, bx + 14, by + 16, 72, 64, 0.44, row * 23 + col * 7);
+          ctx.fillStyle = '#bdb8ae';
+          ctx.fillRect(bx + 9, by + 80, 82, 7);
+          addWeatherStreak(ctx, bx + 10, by + 87, 80, 22, 0.16);
         }
       }
     }
   } else if (style === 'historical') {
-    // Bucharest neo-classical facade with stone rustication, pilasters & tall arched windows
+    // Bucharest neo-classical facade with stone rustication, pilasters, dentil trim & tall arched windows
     ctx.fillStyle = '#e2d7c2';
     ctx.fillRect(0, 0, size, size);
+    addPlasterGrain(ctx, hctx, size, 6200, 0.05);
     ctx.fillStyle = '#b9ae98';
     ctx.fillRect(0, size - 108, size, 108);
-    // Horizontal cornice bands
+    // Subtle rustication lines on ground floor stone
+    ctx.strokeStyle = 'rgba(66,56,44,0.28)';
+    ctx.lineWidth = 2;
+    for (let y = size - 108; y < size; y += 22) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(size, y); ctx.stroke();
+      hctx.fillStyle = '#707070';
+      hctx.fillRect(0, y, size, 2);
+    }
+    // Horizontal cornice bands + drip shadows
     for (const cy of [18, 178, 342, 404]) {
       ctx.fillStyle = '#f2ecdf';
       ctx.fillRect(0, cy, size, 14);
-      ctx.fillStyle = 'rgba(70,60,48,0.28)';
-      ctx.fillRect(0, cy + 14, size, 4);
+      addWeatherStreak(ctx, 0, cy + 14, size, 22, 0.22);
       hctx.fillStyle = '#ffffff';
       hctx.fillRect(0, cy, size, 14);
     }
+    // Dentil blocks under top cornice
+    ctx.fillStyle = '#d4cab6';
+    for (let x = 4; x < size; x += 16) ctx.fillRect(x, 32, 8, 6);
     for (let x = 0; x < size; x += 128) {
-      // Pilaster columns
+      // Fluted pilaster columns
       ctx.fillStyle = '#ece5d6';
-      ctx.fillRect(x, 0, 18, size);
+      ctx.fillRect(x, 0, 20, size);
+      ctx.fillStyle = 'rgba(70,60,48,0.16)';
+      ctx.fillRect(x + 6, 0, 2, size);
+      ctx.fillRect(x + 12, 0, 2, size);
       hctx.fillStyle = '#f4f4f4';
-      hctx.fillRect(x, 0, 18, size);
+      hctx.fillRect(x, 0, 20, size);
     }
     for (let r = 0; r < 3; r++) {
       for (let col = 0; col < 4; col++) {
-        drawLitWindow(ctx, ectx, hctx, col * 128 + 38, r * 162 + 52, 56, 94, 0.5, r * 13 + col * 7);
+        const wx = col * 128 + 38;
+        const wy = r * 162 + 52;
+        ctx.fillStyle = '#f0e9db';
+        ctx.fillRect(wx - 7, wy - 9, 70, 110);
+        drawLitWindow(ctx, ectx, hctx, wx, wy, 56, 94, 0.5, r * 13 + col * 7);
+        ctx.fillStyle = '#d8ceba';
+        ctx.fillRect(wx - 9, wy + 94, 74, 8);
+        addWeatherStreak(ctx, wx - 6, wy + 102, 68, 18, 0.16);
       }
     }
   } else if (style === 'commercial') {
     ctx.fillStyle = '#d5d8dc';
     ctx.fillRect(0, 0, size, size);
-    // Ground-floor glass storefronts
-    ctx.fillStyle = '#1f2b38';
+    addPlasterGrain(ctx, hctx, size, 5800, 0.05);
+    addWeatherStreak(ctx, 0, 0, size, 28, 0.14);
+    // Ground-floor glass storefronts with mullions & awning
+    ctx.fillStyle = '#1b2633';
     ctx.fillRect(16, size - 134, size - 32, 122);
-    ctx.fillStyle = '#e05b46';
-    ctx.fillRect(16, size - 156, size - 32, 22);
+    // Storefront glass sheen
+    const sg = ctx.createLinearGradient(16, size - 134, 16, size - 12);
+    sg.addColorStop(0, 'rgba(150,195,240,0.20)');
+    sg.addColorStop(0.45, 'rgba(60,90,120,0.06)');
+    sg.addColorStop(1, 'rgba(20,28,38,0.25)');
+    ctx.fillStyle = sg;
+    ctx.fillRect(16, size - 134, size - 32, 122);
+    // Vertical storefront mullions
+    ctx.fillStyle = '#6e7680';
+    for (let mx = 16; mx <= size - 16; mx += 120) ctx.fillRect(mx - 2, size - 134, 4, 122);
+    // Striped shop fascia + awning cast shadow
+    ctx.fillStyle = '#d45440';
+    ctx.fillRect(14, size - 158, size - 28, 24);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    for (let sx = 14; sx < size - 14; sx += 32) ctx.fillRect(sx, size - 158, 12, 24);
+    addWeatherStreak(ctx, 14, size - 134, size - 28, 22, 0.34);
     ectx.fillStyle = '#ffd59a';
     ectx.fillRect(28, size - 122, size - 56, 96);
+    hctx.fillStyle = '#f2f2f2';
+    hctx.fillRect(14, size - 158, size - 28, 24);
     for (let r = 0; r < 2; r++) {
       for (let col = 0; col < 4; col++) {
-        drawLitWindow(ctx, ectx, hctx, col * 128 + 20, r * 150 + 42, 88, 76, 0.58, r * 19 + col * 3);
+        const wx = col * 128 + 20;
+        const wy = r * 150 + 42;
+        ctx.fillStyle = '#e5e7ea';
+        ctx.fillRect(wx - 5, wy - 5, 98, 86);
+        drawLitWindow(ctx, ectx, hctx, wx, wy, 88, 76, 0.58, r * 19 + col * 3);
+        ctx.fillStyle = '#b4bac2';
+        ctx.fillRect(wx - 7, wy + 76, 102, 7);
+        addWeatherStreak(ctx, wx - 4, wy + 83, 96, 18, 0.14);
       }
     }
   } else if (style === 'glass-office') {

@@ -11,6 +11,7 @@ import { WEATHER_UNIFORMS } from './render/WeatherUniforms';
 import { CollisionSystem } from './world/CollisionSystem';
 import { DynamicColliderSystem } from './world/DynamicColliderSystem';
 import { ChunkManager } from './world/ChunkManager';
+import { BuildingLabelManager } from './world/BuildingLabelManager';
 import { WaterSystem } from './world/WaterSystem';
 import { TrafficManager } from './world/TrafficManager';
 import { AngryDriverSystem } from './world/AngryDriverSystem';
@@ -57,6 +58,7 @@ class WorldDriveGame {
   private dynamicColliders: DynamicColliderSystem;
   private water: WaterSystem;
   private osmWorld: ChunkManager;
+  private buildingLabels: BuildingLabelManager;
   private breakableProps: BreakableProps;
   private traffic: TrafficManager;
   private angryDrivers: AngryDriverSystem;
@@ -198,6 +200,9 @@ class WorldDriveGame {
     this.breakableProps = new BreakableProps();
     this.scene.add(this.breakableProps.group);
 
+    this.buildingLabels = new BuildingLabelManager();
+    this.scene.add(this.buildingLabels.group);
+
     this.osmWorld = new ChunkManager(
       this.collision,
       this.dynamicColliders,
@@ -206,6 +211,7 @@ class WorldDriveGame {
       this.renderer.capabilities.getMaxAnisotropy(),
     );
     this.osmWorld.setBreakableProps(this.breakableProps);
+    this.osmWorld.setLabelManager(this.buildingLabels);
     this.scene.add(this.osmWorld.container);
 
     this.angryDrivers = new AngryDriverSystem();
@@ -542,6 +548,7 @@ class WorldDriveGame {
 
       this.water.update(dt);
       this.osmWorld.update(dt, activePos);
+      this.buildingLabels.update(activePos);
 
       let surfaceKind: 'asphalt' | 'cobblestone' | 'gravel' | 'offroad' = 'asphalt';
 
@@ -669,6 +676,7 @@ class WorldDriveGame {
           const shiftDelta = this.osmWorld.checkFloatingOrigin(this.getActivePosition());
           if (shiftDelta) {
             this.collision.shiftOrigin(shiftDelta);
+            this.buildingLabels.shiftOrigin(shiftDelta);
             this.traffic.shiftOrigin(shiftDelta);
             this.angryDrivers.shiftOrigin(shiftDelta);
             this.police.shiftOrigin(shiftDelta);
@@ -812,6 +820,7 @@ class WorldDriveGame {
     this.detachListeners();
     this.postProcessing.dispose();
     this.osmWorld.dispose();
+    this.buildingLabels.dispose();
     this.breakableProps.dispose();
     this.traffic.dispose();
     this.angryDrivers.dispose();

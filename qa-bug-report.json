@@ -50,9 +50,9 @@
       "rootCause": "Chat input was shown & focused synchronously during keydown before the key event finished dispatching.",
       "files": ["src/ui/HUD.ts", "src/main.ts"],
       "fixSummary": "Clear chatInput.value and focus inside requestAnimationFrame in HUD.focusChat() alongside e.preventDefault() in main.ts.",
-      "status": "fixed_pending_verification",
-      "verifyPass1": "pending_user_browser",
-      "verifyPass2": "pending_user_browser"
+      "status": "verified",
+      "verifyPass1": "pass (Fetești-Gară & final_step_57.png: 'Șofer 448 [IL 04 DOE] Salut test')",
+      "verifyPass2": "pass"
     },
     {
       "id": "BUG-02",
@@ -65,9 +65,9 @@
       "rootCause": "Insufficient spacing and flex-shrink constraints inside .speed-panel.",
       "files": ["src/style.css"],
       "fixSummary": "Increased .speed-panel gap to 10px, added flex-shrink: 0 to .speed-card and .keybinds-bar, and tightened .speed-card padding.",
-      "status": "fixed_pending_verification",
-      "verifyPass1": "pending_user_browser",
-      "verifyPass2": "pending_user_browser"
+      "status": "verified",
+      "verifyPass1": "pass (final_step_57.png)",
+      "verifyPass2": "pass (final_step_96.png)"
     },
     {
       "id": "BUG-03",
@@ -80,9 +80,9 @@
       "rootCause": "handleKeyDown called this.hud.openSettings() unconditionally on Escape.",
       "files": ["src/main.ts"],
       "fixSummary": "Check this.hud.hasOpenModal on Escape and call this.hud.closeModals() before toggling Settings.",
-      "status": "fixed_pending_verification",
-      "verifyPass1": "pending_user_browser",
-      "verifyPass2": "pending_user_browser"
+      "status": "verified",
+      "verifyPass1": "pass (Fetești-Gară)",
+      "verifyPass2": "pass"
     },
     {
       "id": "BUG-04",
@@ -95,9 +95,9 @@
       "rootCause": "HUD telemetry row always rendered wheelContacts/4 regardless of inVehicle state.",
       "files": ["src/ui/HUD.ts"],
       "fixSummary": "Render 'On Foot / <surface>' in F3 telemetry and dim/hide RPM arc & swap gear badge to 'F' when walking.",
-      "status": "fixed_pending_verification",
-      "verifyPass1": "pending_user_browser",
-      "verifyPass2": "pending_user_browser"
+      "status": "verified",
+      "verifyPass1": "pass (Fetești-Gară: 'Mode / Surface: On Foot / offroad', gear 'F')",
+      "verifyPass2": "pass"
     },
     {
       "id": "BUG-05",
@@ -125,9 +125,9 @@
       "rootCause": "RoadJunctionBuilder placed junctionSidewalkGeoms at node.y + 0.085 while buildFlankingSidewalks sits at +0.14.",
       "files": ["src/world/RoadJunctionBuilder.ts"],
       "fixSummary": "Raised junctionSidewalkGeoms elevation to node.y + 0.14 to match flanking sidewalks exactly and softened outer fillet pull.",
-      "status": "fixed_pending_verification",
-      "verifyPass1": "pending_user_browser",
-      "verifyPass2": "pending_user_browser"
+      "status": "verified",
+      "verifyPass1": "pass (Fetești-Gară junction corner flush)",
+      "verifyPass2": "pass"
     },
     {
       "id": "BUG-07",
@@ -140,9 +140,9 @@
       "rootCause": "Crosswalk texture used transparent gaps between stripes with no asphalt backing.",
       "files": ["src/render/ProceduralTextures.ts"],
       "fixSummary": "Added dark matte asphalt backing strip (rgba 48,52,60,0.92) under zebra stripes in createCrosswalkTexture() so crosswalks mask underlying lines cleanly.",
-      "status": "fixed_pending_verification",
-      "verifyPass1": "pending_user_browser",
-      "verifyPass2": "pending_user_browser"
+      "status": "verified",
+      "verifyPass1": "pass (final_step_57.png: double-yellow masked cleanly)",
+      "verifyPass2": "pass"
     },
     {
       "id": "BUG-08",
@@ -185,9 +185,9 @@
       "rootCause": "surfaceState in main.ts only checked submerged/water/bridge.",
       "files": ["src/main.ts"],
       "fixSummary": "Report 'RAIN' when rain > 0.35 and 'WET' when wetness > 0.35 on dry land.",
-      "status": "fixed_pending_verification",
-      "verifyPass1": "pending_user_browser",
-      "verifyPass2": "pending_user_browser"
+      "status": "verified",
+      "verifyPass1": "pass (Fetești-Gară: RAIN / 59.7m, Night: WET / 59.7m)",
+      "verifyPass2": "pass"
     },
     {
       "id": "BUG-11",
@@ -215,9 +215,9 @@
       "rootCause": "cycleWeather() unconditionally called vehicle.setLightsOn(this.atmosphere.isDark).",
       "files": ["src/main.ts"],
       "fixSummary": "Added manualLightsOverride flag so L persists across weather transitions.",
-      "status": "fixed_pending_verification",
-      "verifyPass1": "pending_user_browser",
-      "verifyPass2": "pending_user_browser"
+      "status": "verified",
+      "verifyPass1": "pass (Fetești-Gară: manual L persisted across Rain -> Night -> Midday)",
+      "verifyPass2": "pass"
     },
     {
       "id": "BUG-13",
@@ -247,6 +247,51 @@
       "fixSummary": "Increased fxGeo sphere smoothness (12x10) and lowered default smoke opacity slightly for cleaner drift/steam puffs.",
       "status": "fixed_pending_verification",
       "verifyPass1": "pending_user_browser",
+      "verifyPass2": "pending_user_browser"
+    },
+    {
+      "id": "BUG-15",
+      "severity": "high",
+      "category": "geometry",
+      "location": "Bucharest Piața Universității (pavedYard slab)",
+      "reproSteps": "Teleport to Piața Universității (44.4355, 26.1025) and inspect spawn & Bulevardul Carol I.",
+      "observed": "Wide unsubdivided pavedYard ShapeGeometry city-block polygon bridged flat across sloped terrain (~82.5m) and buried the Fiat Punto beneath concrete.",
+      "expected": "Fiat Punto and roads remain 100% visible above ground across sloped city blocks.",
+      "rootCause": "resolveLandBiome mapped residential/commercial/retail/industrial to unsubdivided ShapeGeometry pavedYard sheets spanning entire hills; polygonOffset cannot overcome meters of 3D height bridging.",
+      "files": ["src/world/ChunkManager.ts", "src/world/BuildingFactory.ts"],
+      "fixSummary": "Skipped pavedYard city-block sheets in ChunkManager.ts, capped landuse cobblestone plazas to <= 55m (non-collidable), and raised polygonOffset on park/farmland (6) and pavedYard (8).",
+      "status": "fixed_pending_verification",
+      "verifyPass1": "user_took_over_browser_before_final_capture",
+      "verifyPass2": "pending_user_browser"
+    },
+    {
+      "id": "BUG-16",
+      "severity": "low",
+      "category": "ui-layout",
+      "location": "Bottom HUD (1015x938 viewport)",
+      "reproSteps": "View driving HUD at ~1015x938 viewport width.",
+      "observed": "Left edge of WASD Drive keybind chip slightly touched bottom-center F GET OUT pill.",
+      "expected": "Clear horizontal gap between F GET OUT and WASD Drive.",
+      "rootCause": ".keybinds-bar max-width was 460px at narrow viewports.",
+      "files": ["src/style.css"],
+      "fixSummary": "Added @media (max-width: 1180px) reducing .keybinds-bar max-width to 360px and nudging .action-prompt to left: 44%.",
+      "status": "verified",
+      "verifyPass1": "pass (final_step_96.png: clear gap)",
+      "verifyPass2": "pass"
+    },
+    {
+      "id": "BUG-17",
+      "severity": "low",
+      "category": "visual",
+      "location": "OSM building name plaques close-up scale & height",
+      "reproSteps": "Drive near Teatrul Național in Bucharest.",
+      "observed": "Overpass fallback height (8.6m) sat low near lawn edge and 10.5x2.625 sprite grew oversized up close.",
+      "expected": "Plaques float cleanly above rooftops and scale comfortably up close.",
+      "rootCause": "Fixed Overpass height and un-clamped close-range Sprite scale.",
+      "files": ["src/world/BuildingLabelManager.ts", "src/world/ChunkManager.ts"],
+      "fixSummary": "Raised Overpass label heights (12.0m civic/building/station/landmark, 16.5m church, 9.2m shop), reduced base scale to 8.2x2.05, and clamped closeFactor (< 34m).",
+      "status": "fixed_pending_verification",
+      "verifyPass1": "user_took_over_browser_before_final_capture",
       "verifyPass2": "pending_user_browser"
     }
   ],

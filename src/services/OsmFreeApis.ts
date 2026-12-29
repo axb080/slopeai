@@ -15,7 +15,7 @@ const OVERPASS_MIRRORS = [
   'https://overpass.private.coffee/api/interpreter',
 ];
 
-const IDB_NAME = 'worlddrive_overpass_v1';
+const IDB_NAME = 'worlddrive_overpass_v2';
 const IDB_STORE = 'areas';
 
 export interface OsmPoint {
@@ -24,11 +24,19 @@ export interface OsmPoint {
   name?: string;
 }
 
+export interface OsmNamedPlace {
+  lat: number;
+  lon: number;
+  name: string;
+  category: string;
+}
+
 export interface OverpassAreaDetails {
   churches: OsmPoint[];
   busStops: OsmPoint[];
   trees: OsmPoint[];
   signals: OsmPoint[];
+  namedPlaces: OsmNamedPlace[];
 }
 
 function getOptionalMapTilerKey(): string {
@@ -109,19 +117,22 @@ async function idbPutArea(key: string, value: OverpassAreaDetails): Promise<void
 export async function fetchOverpassAreaDetails(
   lat: number,
   lon: number,
-  radiusM = 380,
+  radiusM = 420,
 ): Promise<OverpassAreaDetails> {
-  const empty: OverpassAreaDetails = { churches: [], busStops: [], trees: [], signals: [] };
+  const empty: OverpassAreaDetails = { churches: [], busStops: [], trees: [], signals: [], namedPlaces: [] };
   const cacheKey = `${lat.toFixed(3)}_${lon.toFixed(3)}_${Math.round(radiusM)}`;
   const cached = await idbGetArea(cacheKey);
-  if (cached) return cached;
+  if (cached && Array.isArray(cached.namedPlaces)) return cached;
 
-  const query = `[out:json][timeout:6];(
+  const query = `[out:json][timeout:8];(
     node["highway"="bus_stop"](around:${radiusM},${lat},${lon});
     node["amenity"="place_of_worship"](around:${radiusM},${lat},${lon});
     node["natural"="tree"](around:${radiusM},${lat},${lon});
     node["highway"="traffic_signals"](around:${radiusM},${lat},${lon});
-  );out body 180;`;
+    way["building"]["name"](around:${radiusM},${lat},${lon});
+    node["shop"]["name"](around:${radiusM},${lat},${lon});
+    node["amenity"]["name"](around:${radiusM},${lat},${lon});
+  );out center 220;`;
 
   for (const endpoint of OVERPASS_MIRRORS) {
     try {
@@ -129,25 +140,39 @@ export async function fetchOverpassAreaDetails(
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
         body: `data=${encodeURIComponent(query)}`,
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(8500),
       });
       if (!res.ok) continue;
       const json = (await res.json()) as {
         elements?: Array<{
           lat?: number;
           lon?: number;
+          center?: { lat?: number; lon?: number };
           tags?: Record<string, string>;
         }>;
       };
-      const out: OverpassAreaDetails = { churches: [], busStops: [], trees: [], signals: [] };
+      const out: OverpassAreaDetails = { churches: [], busStops: [], trees: [], signals: [], namedPlaces: [] };
       for (const el of json.elements ?? []) {
-        if (typeof el.lat !== 'number' || typeof el.lon !== 'number') continue;
+        const elLat = el.lat ?? el.center?.lat;
+        const elLon = el.lon ?? el.center?.lon;
+        if (typeof elLat !== 'number' || typeof elLon !== 'number') continue;
         const tags = el.tags ?? {};
-        const pt: OsmPoint = { lat: el.lat, lon: el.lon, name: tags.name };
+        const name = tags.name?.trim();
+        const pt: OsmPoint = { lat: elLat, lon: elLon, name };
         if (tags.highway === 'bus_stop') out.busStops.push(pt);
         else if (tags.amenity === 'place_of_worship') out.churches.push(pt);
         else if (tags.natural === 'tree') out.trees.push(pt);
         else if (tags.highway === 'traffic_signals') out.signals.push(pt);
+
+        if (name && name.length >= 2) {
+          let category = 'building';
+          if (tags.amenity === 'place_of_worship' || tags.building === 'church' || tags.building === 'cathedral') category = 'church';
+          else if (tags.railway === 'station' || tags.building === 'train_station' || tags.public_transport === 'station') category = 'station';
+          else if (tags.amenity === 'school' || tags.amenity === 'university' || tags.amenity === 'college' || tags.amenity === 'hospital' || tags.amenity === 'clinic' || tags.amenity === 'townhall' || tags.amenity === 'police' || tags.amenity === 'post_office' || tags.amenity === 'library' || tags.amenity === 'theatre' || tags.amenity === 'museum') category = 'civic';
+          else if (tags.shop || tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bank' || tags.amenity === 'pharmacy' || tags.amenity === 'fuel' || tags.amenity === 'supermarket' || tags.amenity === 'marketplace' || tags.amenity === 'fast_food' || tags.amenity === 'bar' || tags.amenity === 'pub') category = 'shop';
+          else if (tags.tourism) category = 'landmark';
+          out.namedPlaces.push({ lat: elLat, lon: elLon, name, category });
+        }
       }
       void idbPutArea(cacheKey, out);
       return out;

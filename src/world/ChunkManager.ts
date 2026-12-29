@@ -17,6 +17,7 @@ import {
   type RoofStyleId,
   type WallStyleId,
 } from './BuildingFactory';
+import type { BuildingLabelEntry, BuildingLabelManager } from './BuildingLabelManager';
 import {
   CollisionSystem,
   type SolidPolygon,
@@ -241,6 +242,7 @@ export class ChunkManager {
   private dynamicColliders: DynamicColliderSystem;
   private water: WaterSystem;
   private breakableProps: BreakableProps | null = null;
+  private labelManager: BuildingLabelManager | null = null;
   private preset: GraphicsPreset;
   private worldGroup = new THREE.Group();
 
@@ -288,6 +290,10 @@ export class ChunkManager {
 
   public setBreakableProps(bp: BreakableProps): void {
     this.breakableProps = bp;
+  }
+
+  public setLabelManager(lm: BuildingLabelManager): void {
+    this.labelManager = lm;
   }
 
   public hasWaterNearby(): boolean {
@@ -366,18 +372,34 @@ export class ChunkManager {
     void this.resolvePbfTemplate().then(() => this.streamAround(this.currentFocus));
     this.streamAround(this.currentFocus);
 
-    // Non-blocking Overpass enrichment (real OSM bus-stop signs -> BreakableProps!)
+    // Non-blocking Overpass enrichment (real OSM bus-stop signs + real building/shop/amenity names!)
     const activeToken = this.sessionToken;
-    void fetchOverpassAreaDetails(lat, lon, 380).then((details) => {
-      if (this.sessionToken !== activeToken || !this.breakableProps) return;
-      if (details.busStops.length === 0) return;
-      const signs: SignPlacement[] = [];
-      for (const bs of details.busStops.slice(0, 24)) {
-        const [lx, lz] = this.latLonToLocalXZ(bs.lat, bs.lon);
-        if (this.water.getWaterInfoAt(lx, 0, lz).inWater) continue;
-        signs.push({ x: lx, y: 0.1, z: lz, yaw: 0, kind: 'bus' });
+    void fetchOverpassAreaDetails(lat, lon, 420).then((details) => {
+      if (this.sessionToken !== activeToken) return;
+      if (this.breakableProps && details.busStops.length > 0) {
+        const signs: SignPlacement[] = [];
+        for (const bs of details.busStops.slice(0, 24)) {
+          const [lx, lz] = this.latLonToLocalXZ(bs.lat, bs.lon);
+          if (this.water.getWaterInfoAt(lx, 0, lz).inWater) continue;
+          signs.push({ x: lx, y: 0.1, z: lz, yaw: 0, kind: 'bus' });
+        }
+        if (signs.length > 0) this.breakableProps.registerTileSigns('overpass_bus_stops', signs);
       }
-      if (signs.length > 0) this.breakableProps.registerTileSigns('overpass_bus_stops', signs);
+      if (this.labelManager && details.namedPlaces.length > 0) {
+        const labels: BuildingLabelEntry[] = [];
+        for (const np of details.namedPlaces) {
+          const [lx, lz] = this.latLonToLocalXZ(np.lat, np.lon);
+          if (this.water.getWaterInfoAt(lx, 0, lz).inWater) continue;
+          const h =
+            np.category === 'church'
+              ? 16.5
+              : np.category === 'shop'
+                ? 9.2
+                : 12.0;
+          labels.push({ x: lx, y: h, z: lz, name: np.name, category: np.category });
+        }
+        if (labels.length > 0) this.labelManager.registerOverpassLabels(labels);
+      }
     });
   }
 
@@ -782,9 +804,23 @@ export class ChunkManager {
         const surface = String(f.properties.surface ?? '');
         const biome = resolveLandBiome(layerName, cls, surface);
         if (!biome) continue;
+        // Skip wide unsubdivided city-block pavedYard polygons: on sloped terrain (e.g. Piața
+        // Universității) flat ShapeGeometry spans bridge across carved roads and bury the car!
+        if (biome === 'pavedYard') continue;
 
         for (const rings of classifyRings(f.loadGeometry())) {
-          const yOff = biome === 'cobblestone' ? -0.18 : biome === 'pavedYard' ? -0.24 : -0.04;
+          if (biome === 'cobblestone') {
+            const outer = rings[0];
+            if (!outer || outer.length < 4) continue;
+            let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+            for (let k = 0; k < outer.length - 1; k++) {
+              const [lx, lz] = this.mvtToLocalXZ(tile, outer[k].x, outer[k].y, f.extent);
+              if (lx < minX) minX = lx; if (lx > maxX) maxX = lx;
+              if (lz < minZ) minZ = lz; if (lz > maxZ) maxZ = lz;
+            }
+            if (Math.max(maxX - minX, maxZ - minZ) > 55) continue;
+          }
+          const yOff = biome === 'cobblestone' ? -0.32 : -0.18;
           const g = this.buildFlatPolygon(tile, rings, f.extent, yOff, undefined, biome === 'cobblestone' ? 3.5 : 10);
           if (!g) continue;
           if (biome === 'park') {
@@ -793,7 +829,6 @@ export class ChunkManager {
               this.scatterParkProps(tile, rings[0], f.extent, barkGeoms, foliageGeoms, glbTreePlacements, benchPlacements, propCyls, propOBBs, cls === 'wood' ? 10 : 6);
             }
           } else if (biome === 'farmland') farmlandGeoms.push(g);
-          else if (biome === 'cobblestone') cobbleGeoms.push(g);
           else pavedYardGeoms.push(g);
         }
       }
@@ -849,25 +884,41 @@ export class ChunkManager {
       }
     }
 
-    // 4. Orthodox Churches (deduped >= 110m, max 5/tile, batched into shared meshes!)
+    // 4. Orthodox Churches + Raw Named POIs (mounted above rooftops after buildings build!)
     const churchPositions: Array<[number, number]> = [];
+    const rawTileLabels: Array<{ x: number; z: number; name: string; category: string }> = [];
     const poiLayer = vt.layers.poi;
     if (poiLayer) {
-      for (let i = 0; i < poiLayer.length && churchPositions.length < 5; i++) {
+      for (let i = 0; i < poiLayer.length; i++) {
         const f = poiLayer.feature(i);
         const cls = String(f.properties.class ?? '');
         const sub = String(f.properties.subclass ?? '');
-        if (cls !== 'place_of_worship' && !sub.includes('church') && !sub.includes('cathedral')) continue;
         const pts = f.loadGeometry();
         if (!pts[0]?.[0]) continue;
         const [lx, lz] = this.mvtToLocalXZ(tile, pts[0][0].x, pts[0][0].y, f.extent);
         if (this.water.getWaterInfoAt(lx, 0, lz).inWater) continue;
-        if (churchPositions.some(([cx, cz]) => Math.hypot(lx - cx, lz - cz) < 110)) continue;
-        this.factory.appendOrthodoxChurchGeoms(
-          lx, sampleY(lx, lz) - 0.15, lz, hash2D(lx, lz) * Math.PI * 2, hash2D(lz, lx) > 0.42,
-          wallBuckets['church-wall'], goldDomeGeoms, copperDomeGeoms,
-        );
-        churchPositions.push([lx, lz]);
+
+        const isChurch = cls === 'place_of_worship' || sub.includes('church') || sub.includes('cathedral');
+        if (isChurch && churchPositions.length < 5 && !churchPositions.some(([cx, cz]) => Math.hypot(lx - cx, lz - cz) < 110)) {
+          this.factory.appendOrthodoxChurchGeoms(
+            lx, sampleY(lx, lz) - 0.15, lz, hash2D(lx, lz) * Math.PI * 2, hash2D(lz, lx) > 0.42,
+            wallBuckets['church-wall'], goldDomeGeoms, copperDomeGeoms,
+          );
+          churchPositions.push([lx, lz]);
+        }
+
+        const rawName = f.properties.name ?? f.properties['name:latin'] ?? f.properties['name:en'];
+        if (rawName) {
+          const nameStr = String(rawName).trim();
+          if (nameStr.length >= 2) {
+            const cat = isChurch
+              ? 'church'
+              : cls === 'railway' || sub.includes('station')
+                ? 'station'
+                : `${cls} ${sub}`;
+            rawTileLabels.push({ x: lx, z: lz, name: nameStr, category: cat });
+          }
+        }
       }
     }
 
@@ -1235,6 +1286,28 @@ export class ChunkManager {
     this.collision.registerFootprints(tile.key, solidPolys, solidSegs);
     this.dynamicColliders.registerStaticGroup(tile.key, propCyls, propOBBs);
 
+    // Mount real OSM building & place name plaques snapped above matching building rooftops!
+    if (this.labelManager && rawTileLabels.length > 0) {
+      const labelEntries: BuildingLabelEntry[] = rawTileLabels.map((lbl) => {
+        let topY = sampleY(lbl.x, lbl.z) + 7.5;
+        let foundRoof = false;
+        for (let i = 0; i < solidPolys.length; i++) {
+          const p = solidPolys[i];
+          if (lbl.x >= p.minX - 6 && lbl.x <= p.maxX + 6 && lbl.z >= p.minZ - 6 && lbl.z <= p.maxZ + 6) {
+            if (!foundRoof || p.maxY > topY - 1.6) {
+              topY = p.maxY + 1.6;
+              foundRoof = true;
+            }
+          }
+        }
+        if (lbl.category === 'church' && topY < sampleY(lbl.x, lbl.z) + 15.5) {
+          topY = sampleY(lbl.x, lbl.z) + 15.5;
+        }
+        return { x: lbl.x, y: topY, z: lbl.z, name: lbl.name, category: lbl.category };
+      });
+      this.labelManager.registerTile(tile.key, labelEntries);
+    }
+
     // Upload batched draw calls with strict deterministic hierarchy
     this.addMergedMesh(tile, parkGeoms, this.factory.parkMaterial, false, false, 1);
     this.addMergedMesh(tile, farmlandGeoms, this.factory.farmlandMaterial, false, false, 1);
@@ -1457,6 +1530,7 @@ export class ChunkManager {
     this.collision.unregisterFootprints(tile.key);
     this.dynamicColliders.unregisterStaticGroup(tile.key);
     this.breakableProps?.unregisterTileSigns(tile.key);
+    this.labelManager?.unregisterTile(tile.key);
     this.water.unregisterWaterGroup(tile.key);
     this.worldGroup.remove(tile.group);
     this.collision.unregisterTileScene(tile.groundMesh);
@@ -1475,6 +1549,7 @@ export class ChunkManager {
     for (const tile of this.tiles.values()) this.disposeCityTile(tile);
     this.tiles.clear();
     this.breakableProps?.unregisterTileSigns('overpass_bus_stops');
+    this.labelManager?.clear();
     this.collision.clear();
     this.dynamicColliders.clear();
     this.water.clear();
